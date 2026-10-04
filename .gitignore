@@ -6,6 +6,7 @@ ACCAD/
 models/
 SMPL_python_v.1.1.0/
 outputs/
+data/calibration/
 synthetic_dataset_v1/
 synthetic_motions/
 synthetic_rehab_motions/
