@@ -1,107 +1,149 @@
-# IMU Rehab Dataset
+# AMASS 기반 IMU → SMPL24 자세 추정
 
-AMASS/SMPL 동작과 합성 어깨 재활 동작에서 가상 IMU 시계열 데이터를 생성하고, 검증 및 학습용 구간으로 정리하는 Python 스크립트 모음입니다. 스크립트는 저장소 루트에서 실행하며, 데이터와 결과 파일은 저장소에 포함하지 않습니다.
+AMASS 모션 데이터와 SMPL 신체 모델을 이용해 가상 IMU 신호를 만들고, 8개 IMU 신호로부터 SMPL 24개 관절의 회전을 추정하는 프로젝트입니다.
 
-## 처리 흐름
+- 입력: 8개 센서의 가속도·각속도·방향 정보, 50Hz
+- 모델: 2층 양방향 LSTM
+- 출력: 프레임별 24개 관절 회전행렬과 SMPL 축각 자세 72개 값
 
-### AMASS 동작
+## 프로젝트 구조
 
-1. `ACCAD/` 아래 원본 동작 파일을 검색하고 상체 동작 후보를 만듭니다.
-2. 후보 동작을 SMPL 모델로 처리하고 50 Hz 가상 IMU 데이터를 생성합니다.
-3. 결과를 검증·요약하고, 필요하면 학습용 윈도우로 분할합니다.
+실행 명령은 저장소 루트에서 python -m capstone_imu <명령> 형식으로 사용합니다.
 
-```powershell
-python select_amass_upper_body.py
-python build_amass_dataset_v1.py --limit 1
-python validate_amass_dataset_v1.py
-python summarize_amass_dataset_v1.py
-python create_training_windows.py
-```
+~~~text
+capstone_imu/
+|-- core/        SMPL24 관절 정의, 회전 변환, 순전운동학
+|-- data/
+|   |-- amass/   AMASS 모션 선별 및 가상 IMU 데이터 생성
+|   |   |-- legacy/ 이전 데이터 생성 코드
+|   |-- imu/     센서 배치, 신호 계산, 재표본화
+|   |-- rehab/   재활 동작 생성 및 데이터셋 조립
+|-- training/    학습용 구간 분할과 모델 학습
+|-- inference/   학습된 모델의 추론
+|-- validation/  데이터 및 자세 라벨 검증
+|-- tools/       데이터 확인과 시각화 도구
+~~~
 
-`--limit 1`은 소량 시험 실행 옵션입니다. 전체 후보를 처리하려면 해당 옵션을 생략하세요.
+데이터·모델·학습 흐름을 관리하는 부분은 클래스로 구성했습니다. 회전 변환처럼 상태가 없는 계산은 함수로 유지했습니다.
 
-### 합성 재활 동작
+| 클래스 | 역할 |
+|---|---|
+| AMASSVirtualDatasetBuilder | AMASS 모션을 가상 IMU 데이터로 변환하고 SMPL 모델을 재사용 |
+| IMUSMPL24Model | IMU 입력에서 24개 관절 회전을 추정 |
+| IMUSMPL24Trainer | 학습 배치와 에폭 처리 |
+| IMUSMPL24Predictor | 학습된 모델로 자세 추정 |
+| SequenceWindowDataset | 학습용 시퀀스 구간 제공 |
+| GroupedBatchSampler | 한 시퀀스 단위로 학습 배치 구성 |
 
-어깨 굴곡·외전·견갑면 거상 동작과 몸통 보상 동작을 생성한 뒤, SMPL 기반 가상 IMU 데이터를 만들고 AMASS 결과와 통합합니다.
+## 필요한 데이터와 모델
 
-```powershell
-python create_shoulder_rehab_dataset.py
-python build_rehab_dataset.py
-python combine_final_virtual_dataset.py
-python view_amass_dataset_motion.py --type rehab --index 1
-```
+AMASS에서 받은 파일을 압축 해제해 데이터셋·사람·동작 폴더 구조를 유지한 채 아래 경로에 둡니다.
 
-학습 윈도우 스크립트(`create_training_windows.py`)는 현재 `outputs/amass_dataset_v1/`을 입력으로 사용합니다.
+~~~text
+data/raw/AMASS/
+|-- ACCAD/
+|-- BioMotionLab_NTroje/
+|-- KIT/
+~~~
 
-## 환경 준비
+SMPL for Python 다운로드에 포함된 모델 파일은 다음 이름으로 둡니다.
 
-Python 3.11 환경을 기준으로 작성되었습니다. 기본 패키지를 설치하고, 사용하는 시스템에 맞는 PyTorch 설치 명령은 [PyTorch 설치 안내](https://pytorch.org/get-started/locally/)를 따르세요.
+~~~text
+models/smpl/
+|-- SMPL_NEUTRAL.pkl
+|-- SMPL_FEMALE.pkl
+|-- SMPL_MALE.pkl
+~~~
 
-```powershell
+SMPL 모델 파일과 AMASS 데이터는 별도로 제공되는 라이선스 자료입니다. 저장소에는 포함하지 않으며, 사용 조건을 확인해야 합니다.
+
+## 설치
+
+Python 3.10 이상을 사용합니다. Python 2.7은 필요하지 않습니다. Windows PowerShell에서 저장소 루트로 이동한 뒤 실행합니다.
+
+~~~powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install numpy scipy matplotlib smplx
-```
-
-PyTorch와 `smplx` 설치가 끝나면, 필요한 SMPL 모델 파일을 `models/` 아래에 별도로 준비하세요. `python test_smpl.py`로 모델 로딩을 확인할 수 있습니다.
-
-## 입력 데이터 및 라이선스
-
-- AMASS 호환 동작 파일(`*_poses.npz`)을 `ACCAD/` 아래에 준비해야 합니다.
-- SMPL 모델 파일은 저장소에 포함되어 있지 않습니다.
-- 원본 동작 데이터와 SMPL 모델은 각 제공자의 라이선스에 따라 별도로 취득하고 사용해야 합니다.
-- 이 저장소의 `.gitignore`는 원본 데이터, 모델, 생성된 `.npz` 및 `outputs/`를 제외합니다. 특히 포함된 ACCAD 라이선스는 데이터셋 재배포를 허용하지 않으므로 원본 또는 파생 데이터 파일을 공개 저장소에 올리지 마세요.
-
-## 주요 스크립트
-
-| 스크립트 | 역할 |
-| --- | --- |
-| `select_amass_upper_body.py` | 상체 중심 AMASS 동작 후보 선별 |
-| `build_amass_dataset_v1.py` | 원본 동작을 처리해 50 Hz 가상 IMU 데이터 생성 |
-| `create_shoulder_rehab_dataset.py` | 합성 어깨 재활 동작 생성 |
-| `build_rehab_dataset.py` | 재활 동작을 가상 IMU 데이터로 변환 |
-| `combine_final_virtual_dataset.py` | AMASS 및 재활 결과 통합 |
-| `create_training_windows.py` | IMU 및 자세 데이터를 학습 구간으로 분할 |
-| `train_imu_smpl24.py` | 시퀀스 단위로 분할해 IMU→SMPL24 좌표 모델 학습 |
-| `predict_imu_smpl24.py` | IMU 시퀀스에서 골반 기준 24관절 3D 좌표 추론 |
-| `validate_*.py`, `summarize_amass_dataset_v1.py` | 결과 검증 및 요약 |
-| `view_amass_dataset_motion.py` | 통합 데이터의 3D 동작 재생 |
-
-## 출력 위치
-
-- `outputs/amass_dataset_v1/`: AMASS 기반 가상 IMU 데이터
-- `outputs/rehab_dataset/`: 합성 재활 동작 기반 가상 IMU 데이터
-- `outputs/final_virtual_dataset/`: 통합 데이터와 인덱스
-- `outputs/training_windows_v1/`: 학습·검증·시험 구간
-
-이 경로의 산출물은 재생성할 수 있으며 버전 관리 대상이 아닙니다.
-
-## IMU에서 SMPL 24관절 좌표 추정
-
-`train_imu_smpl24.py`는 8개 IMU의 가속도·각속도와 센서 방향 추정값을 입력으로 받아, SMPL 기본 관절 24개의 골반 기준 3D 좌표를 프레임마다 예측합니다. 출력은 `[프레임, 24, 3]` 미터 좌표이며 SMPL의 72개 axis-angle 회전 파라미터가 아닙니다. 손목 이하 관절과 IMU가 직접 부착되지 않은 하체 관절은 관측 제약이 약하므로, 실제 동작에서 별도 검증이 필요합니다.
-
-먼저 AMASS/합성 재활 동작을 처리해 통합 가상 데이터셋을 만듭니다.
-
-```powershell
-python select_amass_upper_body.py
-python build_amass_dataset_v1.py
-python create_shoulder_rehab_dataset.py
-python build_rehab_dataset.py
-python combine_final_virtual_dataset.py
-```
-
-PyTorch를 설치한 다음 모델을 학습합니다. 이 학습기는 원본 동작 파일 단위로 train/validation/test를 나누므로 한 시퀀스에서 겹치는 창이 서로 다른 분할에 들어가지 않습니다.
-
-```powershell
+& .venv/Scripts/Activate.ps1
+python -m pip install --no-build-isolation --no-deps chumpy==0.70
 python -m pip install -r requirements-ai.txt
-python train_imu_smpl24.py --data-dir outputs/final_virtual_dataset/sequences --output outputs/models/imu_smpl24.pt
-```
+~~~
 
-가상 시퀀스 NPZ 또는 같은 스키마의 실제 IMU NPZ를 추론에 넣습니다. 실제 IMU 파일에는 `imu_data`(`[T, 8, 6]`, m/s²와 rad/s)와 센서 융합으로 계산한 `sensor_orientations`(`[T, 8, 3, 3]`)가 필요합니다.
+Chumpy는 구형 SMPL v1.1 PKL 파일을 읽기 위한 호환 패키지입니다. 데이터 생성기가 Python 3 환경에서 필요한 호환 처리를 수행합니다.
 
-```powershell
-python predict_imu_smpl24.py --model outputs/models/imu_smpl24.pt --input outputs/final_virtual_dataset/sequences/amass_amass_0001_imu.npz --output outputs/predictions/amass_0001_smpl24.npz
-```
+## AMASS 가상 IMU 데이터 생성
 
-추론 NPZ의 `smpl24_joints_pelvis_m`은 `[T, 24, 3]`, `joint_names`는 SMPL 관절 순서, `timestamps`는 입력 시퀀스 시간입니다. 생성된 가상 IMU는 동일한 SMPL 동작에서 만든 정답 관절을 사용하므로, 이 합성 데이터의 평가 점수만으로 실제 센서·피험자 성능을 판단할 수 없습니다. 실제 데이터로 시간 정렬과 센서 부착 방향을 검증한 뒤 사용하세요.
+먼저 AMASS 동작을 검색하고 학습 후보 목록을 만듭니다.
+
+~~~powershell
+python -m capstone_imu amass-select --amass-root data/raw/AMASS
+~~~
+
+후보 목록을 사용해 가상 센서 신호와 SMPL 관절 회전 라벨을 생성합니다.
+
+~~~powershell
+python -m capstone_imu amass-build --amass-root data/raw/AMASS
+~~~
+
+기본 설정은 어깨 움직임을 기준으로 추천된 동작을 사용합니다. 추천 동작이 부족할 때는 유효한 전체 동작을 사용할 수 있습니다.
+
+~~~powershell
+python -m capstone_imu amass-build --amass-root data/raw/AMASS --include-all
+~~~
+
+생성 결과는 **outputs/amass_dataset_v1/**에 저장됩니다. 시퀀스마다 50Hz 가상 IMU, 24개 관절의 로컬·글로벌 회전, 관절 위치, SMPL 기준 관절 위치가 포함됩니다. 원본에 손 관절 라벨이 없는 동작은 손 관절 회전을 중립값으로 둡니다.
+
+생성된 데이터를 검사합니다.
+
+~~~powershell
+python -m capstone_imu amass-validate --data-dir outputs/amass_dataset_v1
+~~~
+
+## 학습용 분할 및 모델 학습
+
+5초(250프레임) 길이의 겹치지 않는 창을 만들고, 사람/원본 그룹이 train·validation·test 사이에 섞이지 않도록 분할 매니페스트를 작성합니다.
+
+~~~powershell
+python -m capstone_imu windows --data-dir outputs/amass_dataset_v1 --output-dir outputs/training_windows_v1 --target-windows 10000 --seed 42
+~~~
+
+분할 목록은 **outputs/training_windows_v1/train.csv**, **validation.csv**, **test.csv**에 저장됩니다. 목표보다 사용 가능한 창이 적으면 있는 만큼만 사용하며, 창을 복제해 수를 채우지 않습니다.
+
+모델 학습은 다음 명령으로 시작합니다.
+
+~~~powershell
+python -m capstone_imu train --data-dir outputs/amass_dataset_v1 --output outputs/models/imu_smpl24_rotations.pt
+~~~
+
+학습 중 상체 관절 회전 오차와 순전운동학 관절 위치 오차를 확인하고, 가장 좋은 검증 결과를 모델 파일에 저장합니다. 현재 작업 폴더에는 학습 데이터와 코드가 준비되어 있지만, 학습된 체크포인트는 아직 생성되지 않았습니다.
+
+10,000개 창은 데이터 규모 목표이며 정확도 보장은 아닙니다. 실제 사용 전에는 홀드아웃 사람 데이터에서 성능을 확인해야 합니다.
+
+## 자세 추론
+
+학습된 모델과 가상 IMU 시퀀스를 입력으로 사용합니다.
+
+~~~powershell
+python -m capstone_imu predict --model outputs/models/imu_smpl24_rotations.pt --input outputs/amass_dataset_v1/amass_00001_imu.npz --output outputs/predictions/amass_00001_smpl24.npz
+~~~
+
+결과 파일에는 아래 정보가 저장됩니다.
+
+- joint_local_rotations: [T, 24, 3, 3] 로컬 회전행렬
+- joint_global_rotations: [T, 24, 3, 3] 글로벌 회전행렬
+- smpl_pose_axis_angle: [T, 72] SMPL 축각 자세
+
+SMPL 축각 자세에서 첫 3개 값은 루트의 global_orient이며, 나머지 69개 값은 23개 관절의 로컬 회전입니다.
+
+## 재활 동작 데이터
+
+기존 어깨 재활 동작 템플릿을 생성하고 데이터셋으로 조립하려면 다음 명령을 실행합니다.
+
+~~~powershell
+python -m capstone_imu rehab-templates
+python -m capstone_imu rehab-build
+python -m capstone_imu rehab-combine
+~~~
+
+## 생성 파일 관리
+
+AMASS 원본 데이터, SMPL 모델 파일, 생성된 NPZ 파일과 outputs/ 결과는 로컬에서 관리합니다. 라이선스 데이터와 대용량 생성 파일은 저장소에 커밋하지 않습니다.

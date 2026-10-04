@@ -1,7 +1,7 @@
 import csv
 from pathlib import Path
 
-from build_amass_dataset_v1 import process_motion
+from capstone_imu.data.amass.build_dataset import process_motion
 
 
 SOURCE_DIRECTORY = Path(
