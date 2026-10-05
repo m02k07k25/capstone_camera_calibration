@@ -114,7 +114,7 @@ python -m capstone_imu windows --data-dir outputs/amass_dataset_v1 --output-dir 
 python -m capstone_imu train --data-dir outputs/amass_dataset_v1 --output outputs/models/imu_smpl24_rotations.pt
 ~~~
 
-학습 중 상체 관절 회전 오차와 순전운동학 관절 위치 오차를 확인하고, 가장 좋은 검증 결과를 모델 파일에 저장합니다. 현재 작업 폴더에는 학습 데이터와 코드가 준비되어 있지만, 학습된 체크포인트는 아직 생성되지 않았습니다.
+학습 중 상체 관절 회전 오차와 순전운동학 관절 위치 오차를 확인하고, 가장 좋은 검증 결과를 모델 파일에 저장합니다. 학습된 BiLSTM과 TCN 체크포인트는 아래 실험 결과에 기록했습니다.
 
 10,000개 창은 데이터 규모 목표이며 정확도 보장은 아닙니다. 실제 사용 전에는 홀드아웃 사람 데이터에서 성능을 확인해야 합니다.
 
@@ -146,4 +146,31 @@ python -m capstone_imu rehab-combine
 
 ## 생성 파일 관리
 
-AMASS 원본 데이터, SMPL 모델 파일, 생성된 NPZ 파일과 outputs/ 결과는 로컬에서 관리합니다. 라이선스 데이터와 대용량 생성 파일은 저장소에 커밋하지 않습니다.
+AMASS 원본 데이터, SMPL 모델 파일, 생성된 NPZ와 학습 중간 산출물은 저장소에 커밋하지 않습니다. 실험 재현과 추론을 위해 최종 BiLSTM·TCN 체크포인트만 `outputs/models/`에 포함합니다.
+
+## 실험 결과
+
+2026-10-05 기준으로 BiLSTM과 TCN을 같은 데이터 분할에서 각각 80에폭 학습했습니다. 입력은 8개 가상 IMU의 가속도·각속도·방향(센서당 12개, 총 96개 특성)이고, 출력은 SMPL 24관절 회전입니다.
+
+| 항목 | BiLSTM | TCN |
+|---|---:|---:|
+| 학습 파라미터 | 2,375,824 | 2,430,352 |
+| 최고 검증 에폭 | 77 | 77 |
+| 테스트 상체 회전 오차 | 7.36° | 7.42° |
+| 테스트 상체 관절 위치 오차 | 31.5 mm | **28.8 mm** |
+| 테스트 전체 회전 오차 | **6.63°** | 6.64° |
+| 테스트 전체 관절 위치 오차 | 33.5 mm | **32.8 mm** |
+| 테스트 하체 회전 오차(참고) | 7.50° | 7.47° |
+| 테스트 하체 관절 위치 오차(참고) | **53.3 mm** | 54.2 mm |
+
+학습에는 유효 시퀀스 4,614개에서 확보한 비중복 5초 구간 10,000개를 사용했습니다. train/validation/test는 원본 사람 그룹 단위로 분리했고, 두 체크포인트의 실제 분할 목록이 일치하는 것을 확인했습니다.
+
+두 모델의 회전 오차는 거의 같고, TCN의 상체 관절 위치 오차는 BiLSTM보다 약 2.7 mm 낮았습니다. 두 모델 모두 80에폭 제한에 도달했고 최고 검증 결과는 77에폭에서 나왔습니다. 이후 3에폭만 개선되지 않아 설정된 10에폭 조기종료 조건은 충족하지 않았습니다. 검증 오차는 후반에 정체되는 경향을 보였지만, 조기종료 기준으로 완전한 포화를 확인한 실험은 아닙니다.
+
+TCN은 256채널, dilation `[1, 2, 4, 8, 16, 32]`의 팽창 합성곱 모델입니다. 같은 데이터로 다시 학습하려면 다음을 실행합니다.
+
+~~~powershell
+python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output outputs/models/imu_smpl24_tcn_rotations.pt --device cuda --channels 256 --epochs 80 --seed 42
+~~~
+
+최종 체크포인트는 `outputs/models/imu_smpl24_rotations.pt`(BiLSTM)와 `outputs/models/imu_smpl24_tcn_rotations.pt`(TCN)입니다. AMASS 원본과 생성된 학습 NPZ는 라이선스 및 용량 때문에 저장소에 포함하지 않습니다.

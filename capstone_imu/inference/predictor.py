@@ -21,7 +21,7 @@ from capstone_imu.core.imu_smpl24 import (
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True, help="Checkpoint from capstone_imu.training.trainer")
+    parser.add_argument("--model", type=Path, required=True, help="BiLSTM or TCN model checkpoint")
     parser.add_argument("--input", type=Path, required=True, help="NPZ with imu_data and sensor_orientations")
     parser.add_argument("--output", type=Path, required=True, help="New NPZ path for SMPL24 rotations")
     parser.add_argument("--device", default="auto", help="auto, cpu, cuda, or cuda:0")
@@ -146,7 +146,7 @@ class IMUSMPL24Predictor:
         )
 
     @staticmethod
-    def save(prediction: PosePrediction, output_path: Path) -> None:
+    def save(prediction: PosePrediction, output_path: Path, model_architecture: str = "unknown") -> None:
         np.savez_compressed(
             output_path,
             smpl_pose_axis_angle=prediction.smpl_pose_axis_angle,
@@ -158,7 +158,7 @@ class IMUSMPL24Predictor:
             frame_rate=np.asarray(prediction.frame_rate, dtype=np.float32),
             rotation_representation=np.asarray("SMPL local rotations; root rotation is global_orient"),
             axis_angle_order=np.asarray("24 joints x 3; shape [T,72]"),
-            model=np.asarray("two-layer bidirectional LSTM; 24x6D rotation output"),
+            model=np.asarray(model_architecture),
         )
 
 
@@ -169,7 +169,8 @@ def main() -> int:
     predictor = IMUSMPL24Predictor(args.model, args.device)
     prediction = predictor.predict(args.input, args.stride)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    predictor.save(prediction, args.output)
+    architecture = str(predictor.checkpoint.get("model_config", {}).get("architecture", "unknown"))
+    predictor.save(prediction, args.output, architecture)
     print(f"Saved {len(prediction.joint_local_rotations)} frames of SMPL24 rotations: {args.output}")
     print(f"SMPL axis-angle shape: {prediction.smpl_pose_axis_angle.shape}")
     return 0

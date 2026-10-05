@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import random
 from collections import defaultdict
 from dataclasses import dataclass
@@ -127,6 +128,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto", help="auto, cpu, cuda, or cuda:0")
+    parser.add_argument("--resume", action="store_true", help="Resume from the progress checkpoint at --output")
     return parser.parse_args()
 
 
@@ -138,6 +140,17 @@ def resolve_device(requested: str) -> torch.device:
     if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
+
+
+def _cpu_state_dict(module: nn.Module) -> dict[str, torch.Tensor]:
+    return {name: value.detach().cpu().clone() for name, value in module.state_dict().items()}
+
+
+def _atomic_save_checkpoint(checkpoint: dict, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_name(path.name + ".tmp")
+    torch.save(checkpoint, temporary_path)
+    os.replace(temporary_path, path)
 
 
 def discover_sequences(data_dir: Path, minimum_frames: int) -> list[SequenceInfo]:
@@ -445,28 +458,140 @@ def main() -> int:
     }
 
     device = resolve_device(args.device)
+    model_config = {
+        "architecture": "imu_poser_style_bilstm_6d",
+        "input_size": INPUT_SIZE,
+        "hidden_size": args.hidden_size,
+        "dropout": args.dropout,
+        "layers": 2,
+        "output_joints": 24,
+        "rotation_representation": "6d_continuous_columns",
+    }
+    training_config = {
+        "data_dir": str(args.data_dir.resolve()),
+        "window_seconds": args.window_seconds,
+        "window_size": window_size,
+        "boundary_trim": args.boundary_trim,
+        "target_windows": args.target_windows,
+        "batch_size": args.batch_size,
+        "hidden_size": args.hidden_size,
+        "dropout": args.dropout,
+        "learning_rate": args.learning_rate,
+        "fk_weight": args.fk_weight,
+        "patience": args.patience,
+        "seed": args.seed,
+    }
+    source_group_splits = {
+        name: sorted({sequence.group for sequence in split}) for name, split in splits.items()
+    }
+    sequence_splits = {
+        name: [sequence.path.name for sequence in split] for name, split in splits.items()
+    }
     model = IMUSMPL24Model(hidden_size=args.hidden_size, dropout=args.dropout).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
     trainer = IMUSMPL24Trainer(model, optimizer, device, args.fk_weight)
     best_validation_score = float("inf")
+    best_validation_metrics = None
     best_state = None
+    best_epoch = 0
     stale_epochs = 0
-    for epoch in range(1, args.epochs + 1):
-        train_loss = trainer.train_epoch(loaders["train"])
-        validation_metrics = trainer.evaluate(loaders["validation"])
-        validation_score = validation_metrics["upper_rotation_deg"]
-        print(
-            f"epoch {epoch:03d}/{args.epochs} train_loss={train_loss:.5f} "
-            f"val_upper_rot={validation_score:.2f}deg "
-            f"val_upper_MPJPE={validation_metrics['upper_mpjpe_m'] * 1000:.1f}mm "
-            f"val_lower_rot={validation_metrics['lower_rotation_deg']:.2f}deg"
-        )
-        if validation_score < best_validation_score:
-            best_validation_score = validation_score
-            best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
-            stale_epochs = 0
-        else:
-            stale_epochs += 1
+    start_epoch = 1
+    completed_epochs = 0
+
+    if args.resume:
+        if not args.output.is_file():
+            raise FileNotFoundError(f"No progress checkpoint to resume: {args.output}")
+        try:
+            saved = torch.load(args.output, map_location=device, weights_only=True)
+        except TypeError:
+            saved = torch.load(args.output, map_location=device)
+        if saved.get("training_complete"):
+            raise ValueError(f"Training is already complete in {args.output}; use it for inference")
+        if saved.get("training_config") != training_config:
+            raise ValueError("Resume options/data do not match the saved training checkpoint")
+        if saved.get("sequence_splits") != sequence_splits:
+            raise ValueError("The discovered sequence split differs from the saved checkpoint")
+        if not np.array_equal(saved["input_mean"].detach().cpu().numpy(), input_mean):
+            raise ValueError("Input normalization differs from the saved checkpoint")
+        if not np.array_equal(saved["input_std"].detach().cpu().numpy(), input_std):
+            raise ValueError("Input normalization differs from the saved checkpoint")
+        if "latest_model_state_dict" not in saved or "optimizer_state_dict" not in saved:
+            raise ValueError("This checkpoint has model weights but no resumable optimizer state")
+
+        model.load_state_dict(saved["latest_model_state_dict"])
+        optimizer.load_state_dict(saved["optimizer_state_dict"])
+        best_state = {
+            key: value.detach().cpu().clone()
+            for key, value in saved["model_state_dict"].items()
+        }
+        best_validation_score = float(saved["best_validation_upper_rotation_deg"])
+        best_validation_metrics = saved["best_validation_metrics"]
+        best_epoch = int(saved["best_epoch"])
+        stale_epochs = int(saved["stale_epochs"])
+        completed_epochs = int(saved["completed_epochs"])
+        start_epoch = completed_epochs + 1
+        loaders["train"].batch_sampler.epoch = completed_epochs
+        if "torch_rng_state" in saved:
+            torch.set_rng_state(saved["torch_rng_state"].detach().cpu())
+        if torch.cuda.is_available() and "cuda_rng_state_all" in saved:
+            torch.cuda.set_rng_state_all([state.detach().cpu() for state in saved["cuda_rng_state_all"]])
+        print(f"Resuming at epoch {start_epoch}/{args.epochs} from {args.output}")
+
+    if stale_epochs >= args.patience:
+        print("Saved checkpoint already satisfies the early-stopping patience")
+    else:
+        for epoch in range(start_epoch, args.epochs + 1):
+            train_loss = trainer.train_epoch(loaders["train"])
+            validation_metrics = trainer.evaluate(loaders["validation"])
+            validation_score = validation_metrics["upper_rotation_deg"]
+            print(
+                f"epoch {epoch:03d}/{args.epochs} train_loss={train_loss:.5f} "
+                f"val_upper_rot={validation_score:.2f}deg "
+                f"val_upper_MPJPE={validation_metrics['upper_mpjpe_m'] * 1000:.1f}mm "
+                f"val_lower_rot={validation_metrics['lower_rotation_deg']:.2f}deg"
+            )
+            if validation_score < best_validation_score:
+                best_validation_score = validation_score
+                best_validation_metrics = {
+                    name: float(value) for name, value in validation_metrics.items()
+                }
+                best_state = _cpu_state_dict(model)
+                best_epoch = epoch
+                stale_epochs = 0
+            else:
+                stale_epochs += 1
+            completed_epochs = epoch
+
+            progress_checkpoint = {
+                "model_state_dict": best_state,
+                "latest_model_state_dict": _cpu_state_dict(model),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "input_mean": torch.from_numpy(input_mean),
+                "input_std": torch.from_numpy(input_std),
+                "model_config": model_config,
+                "sensor_names": list(SENSOR_NAMES),
+                "joint_names": list(JOINT_NAMES),
+                "target_representation": "SMPL local rotations; root rotation is global_orient",
+                "frame_rate_hz": DEFAULT_FRAME_RATE,
+                "window_size": window_size,
+                "window_stride": window_size,
+                "boundary_trim": args.boundary_trim,
+                "target_windows": args.target_windows,
+                "available_windows": available_count,
+                "used_windows": actual_count,
+                "best_validation_upper_rotation_deg": best_validation_score,
+                "best_validation_metrics": best_validation_metrics,
+                "best_epoch": best_epoch,
+                "completed_epochs": completed_epochs,
+                "stale_epochs": stale_epochs,
+                "training_complete": False,
+                "training_config": training_config,
+                "source_group_splits": source_group_splits,
+                "sequence_splits": sequence_splits,
+                "torch_rng_state": torch.get_rng_state(),
+                "cuda_rng_state_all": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+            }
+            _atomic_save_checkpoint(progress_checkpoint, args.output)
             if stale_epochs >= args.patience:
                 print(f"Early stopping after {args.patience} epochs without upper-body rotation improvement")
                 break
@@ -479,15 +604,7 @@ def main() -> int:
         "model_state_dict": best_state,
         "input_mean": torch.from_numpy(input_mean),
         "input_std": torch.from_numpy(input_std),
-        "model_config": {
-            "architecture": "imu_poser_style_bilstm_6d",
-            "input_size": INPUT_SIZE,
-            "hidden_size": args.hidden_size,
-            "dropout": args.dropout,
-            "layers": 2,
-            "output_joints": 24,
-            "rotation_representation": "6d_continuous_columns",
-        },
+        "model_config": model_config,
         "sensor_names": list(SENSOR_NAMES),
         "joint_names": list(JOINT_NAMES),
         "target_representation": "SMPL local rotations; root rotation is global_orient",
@@ -499,16 +616,16 @@ def main() -> int:
         "available_windows": available_count,
         "used_windows": actual_count,
         "best_validation_upper_rotation_deg": best_validation_score,
+        "best_validation_metrics": best_validation_metrics,
+        "best_epoch": best_epoch,
+        "completed_epochs": completed_epochs,
+        "training_complete": True,
+        "training_config": training_config,
         "test_metrics": test_metrics,
-        "source_group_splits": {
-            name: sorted({sequence.group for sequence in split}) for name, split in splits.items()
-        },
-        "sequence_splits": {
-            name: [sequence.path.name for sequence in split] for name, split in splits.items()
-        },
+        "source_group_splits": source_group_splits,
+        "sequence_splits": sequence_splits,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(checkpoint, args.output)
+    _atomic_save_checkpoint(checkpoint, args.output)
     print(f"Saved model: {args.output}")
     print(
         "Test metrics: "

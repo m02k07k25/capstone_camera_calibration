@@ -5,7 +5,11 @@ __pycache__/
 ACCAD/
 models/
 SMPL_python_v.1.1.0/
-outputs/
+outputs/*
+!outputs/models/
+outputs/models/*
+!outputs/models/imu_smpl24_rotations.pt
+!outputs/models/imu_smpl24_tcn_rotations.pt
 data/calibration/
 data/raw/AMASS/
 synthetic_dataset_v1/

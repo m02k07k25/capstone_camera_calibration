@@ -12,6 +12,7 @@ COMMANDS = {
     "amass-validate": "capstone_imu.validation.amass_dataset",
     "windows": "capstone_imu.training.create_windows",
     "train": "capstone_imu.training.trainer",
+    "train-tcn": "capstone_imu.training.tcn_trainer",
     "predict": "capstone_imu.inference.predictor",
     "rehab-templates": "capstone_imu.data.rehab.create_shoulder_rehab_dataset",
     "rehab-build": "capstone_imu.data.rehab.build_dataset",

@@ -277,17 +277,29 @@ def load_model_checkpoint(path: str | Path, device: torch.device):
     except TypeError:  # PyTorch versions before the weights_only argument
         checkpoint = torch.load(path, map_location=device)
     config = checkpoint["model_config"]
-    if config.get("architecture") != "imu_poser_style_bilstm_6d":
+    architecture = config.get("architecture")
+    if architecture == "imu_poser_style_bilstm_6d":
+        model = IMUSMPL24Model(
+            input_size=int(config["input_size"]),
+            hidden_size=int(config["hidden_size"]),
+            dropout=float(config["dropout"]),
+            layers=int(config.get("layers", 2)),
+        ).to(device)
+    elif architecture == "imu_smpl24_dilated_tcn_6d":
+        from capstone_imu.core.imu_smpl24_tcn import IMUSMPL24TCN
+
+        model = IMUSMPL24TCN(
+            input_size=int(config["input_size"]),
+            channels=int(config["channels"]),
+            dropout=float(config["dropout"]),
+            dilations=tuple(int(value) for value in config["dilations"]),
+        ).to(device)
+    else:
         raise ValueError(
-            "Checkpoint is not an IMU-to-SMPL24 rotation model. Retrain with the current "
-            "capstone_imu.training.trainer; older checkpoints predict joint positions."
+            f"Unsupported IMU-to-SMPL24 checkpoint architecture: {architecture!r}. "
+            "Use a checkpoint produced by capstone_imu.training.trainer or "
+            "capstone_imu.training.tcn_trainer. Older checkpoints predict joint positions."
         )
-    model = IMUSMPL24Model(
-        input_size=int(config["input_size"]),
-        hidden_size=int(config["hidden_size"]),
-        dropout=float(config["dropout"]),
-        layers=int(config.get("layers", 2)),
-    ).to(device)
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
     return model, checkpoint
