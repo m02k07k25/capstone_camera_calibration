@@ -1,0 +1,19 @@
+{
+  "sequence": "amass_02405_imu.npz",
+  "start_frame": 2505,
+  "window_size": 250,
+  "window_mean_mpjpe_mm": 32.79173278808594,
+  "test_set_mean_mpjpe_mm": 32.775203740885466,
+  "recomputed_test_set_mean_mpjpe_mm": 32.776415383259504,
+  "sample_times_seconds": [
+    51.34000015258789,
+    52.58000183105469,
+    53.84000015258789
+  ],
+  "sample_mpjpe_mm": [
+    41.595664978027344,
+    26.935340881347656,
+    33.47617721557617
+  ],
+  "frame_rate_hz": 50.0
+}

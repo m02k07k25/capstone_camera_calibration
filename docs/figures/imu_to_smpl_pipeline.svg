@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="907.2pt" height="402.768pt" viewBox="0 0 907.2 402.768" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-10-05T16:44:54.489391</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 402.768
+L 907.2 402.768
+L 907.2 0
+L 0 0
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 32.31 294.6672
+L 208.08 294.6672
+Q 218.124 294.6672 218.124 284.688
+L 218.124 148.86
+Q 218.124 138.8808 208.08 138.8808
+L 32.31 138.8808
+Q 22.266 138.8808 22.266 148.86
+L 22.266 284.688
+Q 22.266 294.6672 32.31 294.6672
+z
+" clip-path="url(#p7394b149f6)" style="fill: #eaf0f8; stroke: #4169a1; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 249.93 294.6672
+L 425.7 294.6672
+Q 435.744 294.6672 435.744 284.688
+L 435.744 148.86
+Q 435.744 138.8808 425.7 138.8808
+L 249.93 138.8808
+Q 239.886 138.8808 239.886 148.86
+L 239.886 284.688
+Q 239.886 294.6672 249.93 294.6672
+z
+" clip-path="url(#p7394b149f6)" style="fill: #eaf5f1; stroke: #2a8c73; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 467.55 294.6672
+L 643.32 294.6672
+Q 653.364 294.6672 653.364 284.688
+L 653.364 148.86
+Q 653.364 138.8808 643.32 138.8808
+L 467.55 138.8808
+Q 457.506 138.8808 457.506 148.86
+L 457.506 284.688
+Q 457.506 294.6672 467.55 294.6672
+z
+" clip-path="url(#p7394b149f6)" style="fill: #fff2e9; stroke: #e07a43; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 685.17 294.6672
+L 860.94 294.6672
+Q 870.984 294.6672 870.984 284.688
+L 870.984 148.86
+Q 870.984 138.8808 860.94 138.8808
+L 685.17 138.8808
+Q 675.126 138.8808 675.126 148.86
+L 675.126 284.688
+Q 675.126 294.6672 685.17 294.6672
+z
+" clip-path="url(#p7394b149f6)" style="fill: #f2ecf8; stroke: #7655a5; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 17px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #4169a1" x="120.195" y="187.681871" transform="rotate(-0 120.195 187.681871)">AMASS 동작</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 12.5px; font-family: 'Malgun Gothic'; fill: #303846" transform="translate(54.356133 232.039586)">SMPL 24관절 위치·회전</text>
+    <text style="font-size: 12.5px; font-family: 'Malgun Gothic'; fill: #303846" transform="translate(57.075859 252.564)">사람/동작 그룹별 분할</text>
+   </g>
+   <g id="text_3">
+    <text style="font-weight: 700; font-size: 17px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #2a8c73" x="337.815" y="187.681871" transform="rotate(-0 337.815 187.681871)">가상 IMU 생성</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 12.5px; font-family: 'Malgun Gothic'; fill: #303846" transform="translate(285.267148 232.039586)">8개 센서 × 12특징</text>
+    <text style="font-size: 12.5px; font-family: 'Malgun Gothic'; fill: #303846" transform="translate(275.223203 252.664586)">50 Hz · 프레임당 96값</text>
+   </g>
+   <g id="text_5">
+    <text style="font-weight: 700; font-size: 17px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #e07a43" x="555.435" y="187.681871" transform="rotate(-0 555.435 187.681871)">시간 모델</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 12.5px; font-family: 'Malgun Gothic'; fill: #303846" transform="translate(512.864688 232.039586)">TCN · 256 채널</text>
+    <text style="font-size: 12.5px; font-family: 'Malgun Gothic'; fill: #303846" transform="translate(502.364688 252.664586)">약 2.43M 파라미터</text>
+   </g>
+   <g id="text_7">
+    <text style="font-weight: 700; font-size: 17px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #7655a5" x="773.055" y="187.801402" transform="rotate(-0 773.055 187.801402)">SMPL 출력</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 12.5px; font-family: 'Malgun Gothic'; fill: #303846" transform="translate(730.525703 232.039586)">24개 로컬 회전</text>
+    <text style="font-size: 12.5px; font-family: 'Malgun Gothic'; fill: #303846" transform="translate(724.275703 252.713414)">72차원 축각 포즈</text>
+   </g>
+   <g id="patch_6">
+    <path d="M 220.124953 216.4968
+Q 227.051859 216.4968 231.51909 216.4968
+" style="fill: none; stroke: #7b8492; stroke-width: 2.2; stroke-linecap: round"/>
+    <path d="M 224.31909 212.8968
+L 231.51909 216.4968
+L 224.31909 220.0968
+z
+" style="fill: #7b8492; stroke: #7b8492; stroke-width: 2.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 437.744953 216.4968
+Q 444.671859 216.4968 449.13909 216.4968
+" style="fill: none; stroke: #7b8492; stroke-width: 2.2; stroke-linecap: round"/>
+    <path d="M 441.93909 212.8968
+L 449.13909 216.4968
+L 441.93909 220.0968
+z
+" style="fill: #7b8492; stroke: #7b8492; stroke-width: 2.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 655.364953 216.4968
+Q 662.291859 216.4968 666.75909 216.4968
+" style="fill: none; stroke: #7b8492; stroke-width: 2.2; stroke-linecap: round"/>
+    <path d="M 659.55909 212.8968
+L 666.75909 216.4968
+L 659.55909 220.0968
+z
+" style="fill: #7b8492; stroke: #7b8492; stroke-width: 2.2; stroke-linecap: round"/>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #596273" x="453.6" y="337.356" transform="rotate(-0 453.6 337.356)">학습 데이터: 5초 비중첩 구간 10,000개 · train / validation / test는 원본 동작 그룹 단위로 분리</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 11.5px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #596273" x="453.6" y="368.9568" transform="rotate(-0 453.6 368.9568)">모델은 관절 회전을 예측하고, FK(순전 운동학)로 관절 위치 오차도 함께 평가합니다.</text>
+   </g>
+  </g>
+  <g id="text_11">
+   <text style="font-weight: 700; font-size: 24px; font-family: 'Malgun Gothic'; text-anchor: middle" x="439.2" y="27.85875" transform="rotate(-0 439.2 27.85875)">IMU에서 SMPL 24관절 회전값까지</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p7394b149f6">
+   <rect x="7.2" y="51.84" width="892.8" height="343.728"/>
+  </clipPath>
+ </defs>
+</svg>

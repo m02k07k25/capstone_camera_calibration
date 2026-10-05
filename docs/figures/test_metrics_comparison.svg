@@ -1,0 +1,508 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="1088.39952pt" height="576.374051pt" viewBox="0 0 1088.39952 576.374051" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-10-05T16:44:29.808339</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 576.374051
+L 1088.39952 576.374051
+L 1088.39952 0
+L 0 0
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 33.309375 509.033572
+L 535.169526 509.033572
+L 535.169526 62.569521
+L 33.309375 62.569521
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1"/>
+     <g id="text_1">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(102.00195 528.282322)">상체</text>
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(98.697263 540.933416)">6관절</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2"/>
+     <g id="text_2">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(272.23945 528.282322)">전체</text>
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(265.630075 540.933416)">24관절</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_3"/>
+     <g id="text_3">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(439.927888 528.282322)">하체*</text>
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(439.172263 540.933416)">8관절</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_4">
+      <path d="M 33.309375 509.033572
+L 535.169526 509.033572
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_5"/>
+     <g id="text_4">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="513.832401" transform="rotate(-0 29.809375 513.832401)">0</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_6">
+      <path d="M 33.309375 459.426456
+L 535.169526 459.426456
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_7"/>
+     <g id="text_5">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="464.225284" transform="rotate(-0 29.809375 464.225284)">1</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_8">
+      <path d="M 33.309375 409.819339
+L 535.169526 409.819339
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_9"/>
+     <g id="text_6">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="414.618167" transform="rotate(-0 29.809375 414.618167)">2</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_10">
+      <path d="M 33.309375 360.212222
+L 535.169526 360.212222
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_11"/>
+     <g id="text_7">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="365.01105" transform="rotate(-0 29.809375 365.01105)">3</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_12">
+      <path d="M 33.309375 310.605105
+L 535.169526 310.605105
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_13"/>
+     <g id="text_8">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="315.403933" transform="rotate(-0 29.809375 315.403933)">4</text>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_14">
+      <path d="M 33.309375 260.997988
+L 535.169526 260.997988
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_15"/>
+     <g id="text_9">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="265.796817" transform="rotate(-0 29.809375 265.796817)">5</text>
+     </g>
+    </g>
+    <g id="ytick_7">
+     <g id="line2d_16">
+      <path d="M 33.309375 211.390872
+L 535.169526 211.390872
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_17"/>
+     <g id="text_10">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="216.1897" transform="rotate(-0 29.809375 216.1897)">6</text>
+     </g>
+    </g>
+    <g id="ytick_8">
+     <g id="line2d_18">
+      <path d="M 33.309375 161.783755
+L 535.169526 161.783755
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_19"/>
+     <g id="text_11">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="166.582583" transform="rotate(-0 29.809375 166.582583)">7</text>
+     </g>
+    </g>
+    <g id="ytick_9">
+     <g id="line2d_20">
+      <path d="M 33.309375 112.176638
+L 535.169526 112.176638
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_21"/>
+     <g id="text_12">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="116.975466" transform="rotate(-0 29.809375 116.975466)">8</text>
+     </g>
+    </g>
+    <g id="ytick_10">
+     <g id="line2d_22">
+      <path d="M 33.309375 62.569521
+L 535.169526 62.569521
+" clip-path="url(#pa6bf8ac4c9)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_23"/>
+     <g id="text_13">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="29.809375" y="67.368349" transform="rotate(-0 29.809375 67.368349)">9</text>
+     </g>
+    </g>
+    <g id="text_14">
+     <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: middle" x="16.797656" y="285.801547" transform="rotate(-90 16.797656 285.801547)">도 (°)</text>
+    </g>
+   </g>
+   <g id="patch_3">
+    <path d="M 33.309375 509.033572
+L 535.169526 509.033572
+" style="fill: none; stroke: #cbd1d9; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 56.1212 509.033572
+L 114.00195 509.033572
+L 114.00195 143.700161
+L 56.1212 143.700161
+z
+" clip-path="url(#pa6bf8ac4c9)" style="fill: #4169a1"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 226.3587 509.033572
+L 284.23945 509.033572
+L 284.23945 180.192513
+L 226.3587 180.192513
+z
+" clip-path="url(#pa6bf8ac4c9)" style="fill: #4169a1"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 396.5962 509.033572
+L 454.476951 509.033572
+L 454.476951 136.735671
+L 396.5962 136.735671
+z
+" clip-path="url(#pa6bf8ac4c9)" style="fill: #4169a1"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 114.00195 509.033572
+L 171.8827 509.033572
+L 171.8827 140.765882
+L 114.00195 140.765882
+z
+" clip-path="url(#pa6bf8ac4c9)" style="fill: #e07a43"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 284.23945 509.033572
+L 342.1202 509.033572
+L 342.1202 179.41841
+L 284.23945 179.41841
+z
+" clip-path="url(#pa6bf8ac4c9)" style="fill: #e07a43"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 454.476951 509.033572
+L 512.357701 509.033572
+L 512.357701 138.453214
+L 454.476951 138.453214
+z
+" clip-path="url(#pa6bf8ac4c9)" style="fill: #e07a43"/>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="85.061575" y="137.698207" transform="rotate(-0 85.061575 137.698207)">7.36</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="255.299075" y="174.19056" transform="rotate(-0 255.299075 174.19056)">6.63</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="425.536575" y="130.733718" transform="rotate(-0 425.536575 130.733718)">7.50</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="142.942325" y="134.763928" transform="rotate(-0 142.942325 134.763928)">7.42</text>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="313.179825" y="173.416457" transform="rotate(-0 313.179825 173.416457)">6.64</text>
+   </g>
+   <g id="text_20">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="483.417326" y="132.451261" transform="rotate(-0 483.417326 132.451261)">7.47</text>
+   </g>
+   <g id="text_21">
+    <text style="font-weight: 700; font-size: 17px; font-family: 'Malgun Gothic'; text-anchor: middle" x="284.23945" y="45.569521" transform="rotate(-0 284.23945 45.569521)">관절 회전 오차</text>
+   </g>
+   <g id="legend_1">
+    <g id="patch_10">
+     <path d="M 44.109375 82.967177
+L 68.109375 82.967177
+L 68.109375 74.567177
+L 44.109375 74.567177
+z
+" style="fill: #4169a1"/>
+    </g>
+    <g id="text_22">
+     <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: start" x="77.709375" y="82.967177" transform="rotate(-0 77.709375 82.967177)">BiLSTM</text>
+    </g>
+    <g id="patch_11">
+     <path d="M 141.34875 82.967177
+L 165.34875 82.967177
+L 165.34875 74.567177
+L 141.34875 74.567177
+z
+" style="fill: #e07a43"/>
+    </g>
+    <g id="text_23">
+     <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: start" x="174.94875" y="82.967177" transform="rotate(-0 174.94875 82.967177)">TCN</text>
+    </g>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_12">
+    <path d="M 579.339369 509.033572
+L 1081.19952 509.033572
+L 1081.19952 62.569521
+L 579.339369 62.569521
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_4">
+     <g id="line2d_24"/>
+     <g id="text_24">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(648.031944 528.282322)">상체</text>
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(644.727257 540.933416)">6관절</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_25"/>
+     <g id="text_25">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(818.269445 528.282322)">전체</text>
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(811.66007 540.933416)">24관절</text>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_26"/>
+     <g id="text_26">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(985.957882 528.282322)">하체*</text>
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'" transform="translate(985.202257 540.933416)">8관절</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_4">
+    <g id="ytick_11">
+     <g id="line2d_27">
+      <path d="M 579.339369 509.033572
+L 1081.19952 509.033572
+" clip-path="url(#p05661a39f6)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_28"/>
+     <g id="text_27">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="575.839369" y="513.832401" transform="rotate(-0 575.839369 513.832401)">0</text>
+     </g>
+    </g>
+    <g id="ytick_12">
+     <g id="line2d_29">
+      <path d="M 579.339369 443.377094
+L 1081.19952 443.377094
+" clip-path="url(#p05661a39f6)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_30"/>
+     <g id="text_28">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="575.839369" y="448.175922" transform="rotate(-0 575.839369 448.175922)">10</text>
+     </g>
+    </g>
+    <g id="ytick_13">
+     <g id="line2d_31">
+      <path d="M 579.339369 377.720616
+L 1081.19952 377.720616
+" clip-path="url(#p05661a39f6)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_32"/>
+     <g id="text_29">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="575.839369" y="382.519444" transform="rotate(-0 575.839369 382.519444)">20</text>
+     </g>
+    </g>
+    <g id="ytick_14">
+     <g id="line2d_33">
+      <path d="M 579.339369 312.064138
+L 1081.19952 312.064138
+" clip-path="url(#p05661a39f6)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_34"/>
+     <g id="text_30">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="575.839369" y="316.862966" transform="rotate(-0 575.839369 316.862966)">30</text>
+     </g>
+    </g>
+    <g id="ytick_15">
+     <g id="line2d_35">
+      <path d="M 579.339369 246.40766
+L 1081.19952 246.40766
+" clip-path="url(#p05661a39f6)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_36"/>
+     <g id="text_31">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="575.839369" y="251.206488" transform="rotate(-0 575.839369 251.206488)">40</text>
+     </g>
+    </g>
+    <g id="ytick_16">
+     <g id="line2d_37">
+      <path d="M 579.339369 180.751182
+L 1081.19952 180.751182
+" clip-path="url(#p05661a39f6)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_38"/>
+     <g id="text_32">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="575.839369" y="185.55001" transform="rotate(-0 575.839369 185.55001)">50</text>
+     </g>
+    </g>
+    <g id="ytick_17">
+     <g id="line2d_39">
+      <path d="M 579.339369 115.094704
+L 1081.19952 115.094704
+" clip-path="url(#p05661a39f6)" style="fill: none; stroke: #e3e7ed; stroke-width: 0.9; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_40"/>
+     <g id="text_33">
+      <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: end; fill: #596273" x="575.839369" y="119.893532" transform="rotate(-0 575.839369 119.893532)">60</text>
+     </g>
+    </g>
+    <g id="text_34">
+     <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: middle" x="556.218276" y="285.801547" transform="rotate(-90 556.218276 285.801547)">밀리미터 (mm)</text>
+    </g>
+   </g>
+   <g id="patch_13">
+    <path d="M 579.339369 509.033572
+L 1081.19952 509.033572
+" style="fill: none; stroke: #cbd1d9; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 602.151194 509.033572
+L 660.031944 509.033572
+L 660.031944 302.387215
+L 602.151194 302.387215
+z
+" clip-path="url(#p05661a39f6)" style="fill: #4169a1"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 772.388695 509.033572
+L 830.269445 509.033572
+L 830.269445 289.233246
+L 772.388695 289.233246
+z
+" clip-path="url(#p05661a39f6)" style="fill: #4169a1"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 942.626195 509.033572
+L 1000.506945 509.033572
+L 1000.506945 158.994874
+L 942.626195 158.994874
+z
+" clip-path="url(#p05661a39f6)" style="fill: #4169a1"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 660.031944 509.033572
+L 717.912695 509.033572
+L 717.912695 319.97222
+L 660.031944 319.97222
+z
+" clip-path="url(#p05661a39f6)" style="fill: #e07a43"/>
+   </g>
+   <g id="patch_18">
+    <path d="M 830.269445 509.033572
+L 888.150195 509.033572
+L 888.150195 293.843128
+L 830.269445 293.843128
+z
+" clip-path="url(#p05661a39f6)" style="fill: #e07a43"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 1000.506945 509.033572
+L 1058.387695 509.033572
+L 1058.387695 153.070878
+L 1000.506945 153.070878
+z
+" clip-path="url(#p05661a39f6)" style="fill: #e07a43"/>
+   </g>
+   <g id="text_35">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="631.091569" y="296.385262" transform="rotate(-0 631.091569 296.385262)">31.5</text>
+   </g>
+   <g id="text_36">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="801.32907" y="283.231293" transform="rotate(-0 801.32907 283.231293)">33.5</text>
+   </g>
+   <g id="text_37">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="971.56657" y="152.992921" transform="rotate(-0 971.56657 152.992921)">53.3</text>
+   </g>
+   <g id="text_38">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="688.97232" y="313.970267" transform="rotate(-0 688.97232 313.970267)">28.8</text>
+   </g>
+   <g id="text_39">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="859.20982" y="287.841175" transform="rotate(-0 859.20982 287.841175)">32.8</text>
+   </g>
+   <g id="text_40">
+    <text style="font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #273142" x="1029.44732" y="147.068925" transform="rotate(-0 1029.44732 147.068925)">54.2</text>
+   </g>
+   <g id="text_41">
+    <text style="font-weight: 700; font-size: 17px; font-family: 'Malgun Gothic'; text-anchor: middle" x="830.269445" y="45.569521" transform="rotate(-0 830.269445 45.569521)">FK 관절 위치 오차 (MPJPE)</text>
+   </g>
+   <g id="legend_2">
+    <g id="patch_20">
+     <path d="M 590.139369 82.967177
+L 614.139369 82.967177
+L 614.139369 74.567177
+L 590.139369 74.567177
+z
+" style="fill: #4169a1"/>
+    </g>
+    <g id="text_42">
+     <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: start" x="623.739369" y="82.967177" transform="rotate(-0 623.739369 82.967177)">BiLSTM</text>
+    </g>
+    <g id="patch_21">
+     <path d="M 687.378744 82.967177
+L 711.378744 82.967177
+L 711.378744 74.567177
+L 687.378744 74.567177
+z
+" style="fill: #e07a43"/>
+    </g>
+    <g id="text_43">
+     <text style="font-size: 12px; font-family: 'Malgun Gothic'; text-anchor: start" x="720.978744" y="82.967177" transform="rotate(-0 720.978744 82.967177)">TCN</text>
+    </g>
+   </g>
+  </g>
+  <g id="text_44">
+   <text style="font-weight: 700; font-size: 24px; font-family: 'Malgun Gothic'; text-anchor: middle" x="544.19976" y="28.08375" transform="rotate(-0 544.19976 28.08375)">홀드아웃 테스트 결과</text>
+  </g>
+  <g id="text_45">
+   <text style="font-size: 13px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #596273" x="544.19976" y="66.816" transform="rotate(-0 544.19976 66.816)">BiLSTM과 TCN은 같은 원본 동작 분할과 같은 10,000개 학습 구간으로 평가</text>
+  </g>
+  <g id="text_46">
+   <text style="font-size: 10.5px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #596273" x="544.19976" y="567.072" transform="rotate(-0 544.19976 567.072)">* 하체에는 IMU가 없어 참고 지표입니다. 위치 오차는 예측 회전으로 계산한 순전 운동학(FK) 결과와 정답 관절 위치의 평균 거리입니다.</text>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pa6bf8ac4c9">
+   <rect x="33.309375" y="62.569521" width="501.860151" height="446.464051"/>
+  </clipPath>
+  <clipPath id="p05661a39f6">
+   <rect x="579.339369" y="62.569521" width="501.860151" height="446.464051"/>
+  </clipPath>
+ </defs>
+</svg>
