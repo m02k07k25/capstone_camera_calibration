@@ -1,5 +1,5 @@
 # ESP-IDF build output and local configuration
-build/
+build*/
 sdkconfig
 sdkconfig.old
 managed_components/
@@ -10,3 +10,12 @@ managed_components/
 .DS_Store
 Thumbs.db
 *.log
+
+# Python environments and generated data
+__pycache__/
+.venv/
+models/
+outputs/
+capstone_imu/
+synthetic_rehab_motions/
+data/

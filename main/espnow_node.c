@@ -20,19 +20,24 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_err.h"
+#include "espnow_protocol.h"
 
 #define TAG "ESPNOW_NODE"
 
-#define ESPNOW_CHANNEL 1
-#define NODE_ID 1
-
-#define HEARTBEAT_MAGIC 0x48425431UL
-#define SYNC_REQ_MAGIC  0x53525131UL
-#define SYNC_RESP_MAGIC 0x53525331UL
-#define IMU_DATA_MAGIC  0x494D5531UL
-
-#define MAX_FIFO_EVENTS 16
+#define ESPNOW_CHANNEL ESPNOW_PROTOCOL_CHANNEL
+#ifndef ESPNOW_NODE_ID
+#define ESPNOW_NODE_ID 1
+#endif
+#define NODE_ID ESPNOW_NODE_ID
+#define HEARTBEAT_MAGIC ESPNOW_HEARTBEAT_MAGIC
+#define SYNC_REQ_MAGIC ESPNOW_SYNC_REQ_MAGIC
+#define SYNC_RESP_MAGIC ESPNOW_SYNC_RESP_MAGIC
+#define IMU_DATA_MAGIC ESPNOW_IMU_DATA_MAGIC
+#define MAX_FIFO_EVENTS ESPNOW_PROTOCOL_MAX_FIFO_EVENTS
 #define HEALTH_REPORT_INTERVAL_US 10000000LL
+#define FIFO_TAG_GYRO ESPNOW_FIFO_TAG_GYRO
+#define FIFO_TAG_ACCEL ESPNOW_FIFO_TAG_ACCEL
+#define FIFO_TAG_TIMESTAMP ESPNOW_FIFO_TAG_TIMESTAMP
 
 static const uint8_t broadcast_mac[6] = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff
@@ -42,72 +47,34 @@ static const uint8_t broadcast_mac[6] = {
  * Heartbeat packet
  * ========================= */
 
-typedef struct __attribute__((packed)) {
-    uint32_t magic;
-    uint8_t node_id;
-    uint32_t sequence;
-    int64_t tx_time_us;
-} heartbeat_packet_t;
-
-typedef struct __attribute__((packed)) {
-    uint32_t magic;
-    uint32_t sequence;
-    int64_t t0_us;
-} sync_request_packet_t;
-
-typedef struct __attribute__((packed)) {
-    uint32_t magic;
-    uint8_t node_id;
-    uint32_t sequence;
-    int64_t t0_us;
-    int64_t t1_us;
-    int64_t t2_us;
-} sync_response_packet_t;
+typedef espnow_heartbeat_packet_t heartbeat_packet_t;
+typedef espnow_sync_request_packet_t sync_request_packet_t;
+typedef espnow_sync_response_packet_t sync_response_packet_t;
+typedef espnow_retransmit_request_packet_t retransmit_request_packet_t;
+typedef espnow_fifo_event_t fifo_event_t;
+typedef espnow_imu_data_packet_t imu_data_packet_t;
 
 typedef struct {
     sync_request_packet_t request;
     int64_t t1_us;
 } sync_request_item_t;
 
-typedef struct __attribute__((packed)) {
-    uint8_t tag;
-    int16_t x;
-    int16_t y;
-    int16_t z;
-    uint32_t timestamp_ticks;
-} fifo_event_t;
-
-typedef struct __attribute__((packed)) {
-    uint32_t magic;
-    uint8_t node_id;
-    uint32_t packet_seq;
-    uint8_t word_count;
-    uint32_t fifo_overflow_flag;
-    int64_t tx_time_us;
-
-    uint8_t sensor_anchor_valid;
-    uint32_t sensor_anchor_ticks;
-    int64_t sensor_anchor_node_us;
-
-    fifo_event_t events[MAX_FIFO_EVENTS];
-} imu_data_packet_t;
-
-#define IMU_DATA_HEADER_SIZE \
-    (sizeof(imu_data_packet_t) - \
-     sizeof(fifo_event_t) * MAX_FIFO_EVENTS)
-
-_Static_assert(sizeof(heartbeat_packet_t) == 17, "Heartbeat layout mismatch");
-_Static_assert(sizeof(sync_request_packet_t) == 16, "Sync request layout mismatch");
-_Static_assert(sizeof(sync_response_packet_t) == 33, "Sync response layout mismatch");
-_Static_assert(sizeof(fifo_event_t) == 11, "FIFO event layout mismatch");
-_Static_assert(IMU_DATA_HEADER_SIZE == 35, "IMU header layout mismatch");
-_Static_assert(sizeof(imu_data_packet_t) == 211, "IMU packet layout mismatch");
-
 static SemaphoreHandle_t espnow_send_mutex;
 static uint32_t imu_data_packet_sequence;
 static QueueHandle_t sync_request_queue;
+static QueueHandle_t retransmit_request_queue;
+static SemaphoreHandle_t retransmit_cache_mutex;
 
-/* TXWAIT_V1: one outstanding ESP-NOW send per node. */
+typedef struct {
+    bool valid;
+    uint16_t length;
+    imu_data_packet_t packet;
+} retransmit_cache_entry_t;
+
+static retransmit_cache_entry_t retransmit_cache[ESPNOW_RETX_CACHE_SIZE];
+static uint32_t retransmit_cache_next;
+
+/* One outstanding ESP-NOW send per node, including retransmissions. */
 #define ESPNOW_SEND_LOCK_WAIT_MS 100
 #define ESPNOW_SEND_DONE_WAIT_MS 200
 
@@ -130,6 +97,11 @@ typedef struct {
     uint32_t heartbeat_send_fail;
     uint32_t sync_response_send_ok;
     uint32_t sync_response_send_fail;
+    uint32_t retransmit_requests_received;
+    uint32_t retransmit_queue_drops;
+    uint32_t retransmit_packets_sent;
+    uint32_t retransmit_packet_failures;
+    uint32_t retransmit_cache_misses;
     int64_t cb_max_us;
 } espnow_tx_stats_t;
 
@@ -188,10 +160,6 @@ static int64_t espnow_pending_start_us;
 #define REG_FUNCTIONS_ENABLE   0x50
 #define REG_TIMESTAMP0         0x40
 #define FIFO_WATERMARK_WORDS   32
-
-#define FIFO_TAG_GYRO          0x01
-#define FIFO_TAG_ACCEL         0x02
-#define FIFO_TAG_TIMESTAMP     0x04
 
 static i2c_master_bus_handle_t bus_handle;
 static i2c_master_dev_handle_t imu_handle;
@@ -261,6 +229,71 @@ static void tx_stat_record_sync_response(esp_err_t result)
     portEXIT_CRITICAL(&espnow_tx_stats_lock);
 }
 
+static void cache_imu_packet(const uint8_t *data, size_t length)
+{
+    if (data == NULL || length < IMU_DATA_HEADER_SIZE ||
+        length > sizeof(imu_data_packet_t) ||
+        retransmit_cache_mutex == NULL) {
+        return;
+    }
+
+    imu_data_packet_t packet = {0};
+    memcpy(&packet, data, length);
+    if (packet.magic != IMU_DATA_MAGIC ||
+        packet.word_count == 0 || packet.word_count > MAX_FIFO_EVENTS ||
+        length != IMU_DATA_HEADER_SIZE +
+            (size_t)packet.word_count * sizeof(fifo_event_t)) {
+        return;
+    }
+
+    if (xSemaphoreTake(
+            retransmit_cache_mutex,
+            pdMS_TO_TICKS(20)
+        ) != pdTRUE) {
+        return;
+    }
+
+    retransmit_cache_entry_t *entry =
+        &retransmit_cache[
+            retransmit_cache_next++ % ESPNOW_RETX_CACHE_SIZE
+        ];
+    entry->valid = false;
+    entry->length = (uint16_t)length;
+    entry->packet = packet;
+    entry->valid = true;
+    xSemaphoreGive(retransmit_cache_mutex);
+}
+
+static bool find_cached_imu_packet(
+    uint32_t packet_seq,
+    imu_data_packet_t *packet_out,
+    size_t *length_out
+)
+{
+    if (packet_out == NULL || length_out == NULL ||
+        retransmit_cache_mutex == NULL ||
+        xSemaphoreTake(
+            retransmit_cache_mutex,
+            pdMS_TO_TICKS(20)
+        ) != pdTRUE) {
+        return false;
+    }
+
+    bool found = false;
+    for (size_t i = 0; i < ESPNOW_RETX_CACHE_SIZE; i++) {
+        const retransmit_cache_entry_t *entry = &retransmit_cache[i];
+        if (entry->valid && entry->packet.packet_seq == packet_seq) {
+            *packet_out = entry->packet;
+            *length_out = entry->length;
+            found = true;
+            break;
+        }
+    }
+
+    xSemaphoreGive(retransmit_cache_mutex);
+    return found;
+}
+
 /* ESP-NOW send callbacks run in the Wi-Fi task, not in an ISR. */
 static void on_data_sent(
     const esp_now_send_info_t *tx_info,
@@ -316,9 +349,11 @@ static esp_err_t espnow_send_serialized(
     size_t timestamp_offset
 )
 {
-    if (data == NULL ||
-        data_len < sizeof(int64_t) ||
-        timestamp_offset > data_len - sizeof(int64_t)) {
+    const bool stamp_timestamp = timestamp_offset != SIZE_MAX;
+    if (data == NULL || data_len == 0 ||
+        (stamp_timestamp &&
+         (data_len < sizeof(int64_t) ||
+          timestamp_offset > data_len - sizeof(int64_t)))) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -363,11 +398,21 @@ static esp_err_t espnow_send_serialized(
      */
     const int64_t submit_us = esp_timer_get_time();
 
-    memcpy(
-        data + timestamp_offset,
-        &submit_us,
-        sizeof(submit_us)
-    );
+    if (stamp_timestamp) {
+        memcpy(
+            data + timestamp_offset,
+            &submit_us,
+            sizeof(submit_us)
+        );
+
+        uint32_t magic = 0;
+        if (data_len >= sizeof(magic)) {
+            memcpy(&magic, data, sizeof(magic));
+        }
+        if (magic == IMU_DATA_MAGIC) {
+            cache_imu_packet(data, data_len);
+        }
+    }
 
     espnow_pending_start_us = submit_us;
     espnow_send_pending = true;
@@ -441,6 +486,11 @@ static void print_tx_summary(void)
         ",heartbeat_send_fail=%" PRIu32
         ",sync_response_send_ok=%" PRIu32
         ",sync_response_send_fail=%" PRIu32
+        ",retx_requests_rx=%" PRIu32
+        ",retx_queue_drops=%" PRIu32
+        ",retx_packets_sent=%" PRIu32
+        ",retx_packet_fail=%" PRIu32
+        ",retx_cache_miss=%" PRIu32
         ",cb_max_us=%" PRId64,
         (unsigned)NODE_ID,
         stats.api_ok,
@@ -456,6 +506,11 @@ static void print_tx_summary(void)
         stats.heartbeat_send_fail,
         stats.sync_response_send_ok,
         stats.sync_response_send_fail,
+        stats.retransmit_requests_received,
+        stats.retransmit_queue_drops,
+        stats.retransmit_packets_sent,
+        stats.retransmit_packet_failures,
+        stats.retransmit_cache_misses,
         stats.cb_max_us
     );
 }
@@ -555,8 +610,29 @@ static void on_data_received(
 {
     (void)recv_info;
 
-    if (data == NULL ||
-        data_len != sizeof(sync_request_packet_t)) {
+    if (data == NULL || data_len <= 0) {
+        return;
+    }
+
+    if (data_len == sizeof(retransmit_request_packet_t)) {
+        retransmit_request_packet_t request;
+        memcpy(&request, data, sizeof(request));
+        if (request.magic != ESPNOW_RETX_REQ_MAGIC ||
+            request.node_id != NODE_ID ||
+            request.packet_count == 0 ||
+            request.packet_count > ESPNOW_RETX_CACHE_SIZE) {
+            return;
+        }
+
+        tx_stat_increment(&espnow_tx_stats.retransmit_requests_received);
+        if (xQueueSend(retransmit_request_queue, &request, 0) != pdTRUE) {
+            tx_stat_increment(&espnow_tx_stats.retransmit_queue_drops);
+            ESP_LOGW(TAG, "RETX request queue full");
+        }
+        return;
+    }
+
+    if (data_len != sizeof(sync_request_packet_t)) {
         return;
     }
 
@@ -576,6 +652,48 @@ static void on_data_received(
 
     if (xQueueSend(sync_request_queue, &item, 0) != pdTRUE) {
         ESP_LOGW(TAG, "SYNC request queue full");
+    }
+}
+
+static void retransmit_task(void *arg)
+{
+    (void)arg;
+    retransmit_request_packet_t request;
+
+    while (true) {
+        if (xQueueReceive(
+                retransmit_request_queue,
+                &request,
+                portMAX_DELAY
+            ) != pdTRUE) {
+            continue;
+        }
+
+        for (uint8_t i = 0; i < request.packet_count; i++) {
+            imu_data_packet_t packet;
+            size_t packet_length = 0;
+            const uint32_t packet_seq = request.first_packet_seq + i;
+
+            if (!find_cached_imu_packet(
+                    packet_seq, &packet, &packet_length
+                )) {
+                tx_stat_increment(
+                    &espnow_tx_stats.retransmit_cache_misses
+                );
+                continue;
+            }
+
+            esp_err_t err = espnow_send_serialized(
+                (uint8_t *)&packet,
+                packet_length,
+                SIZE_MAX
+            );
+            tx_stat_increment(
+                err == ESP_OK
+                    ? &espnow_tx_stats.retransmit_packets_sent
+                    : &espnow_tx_stats.retransmit_packet_failures
+            );
+        }
     }
 }
 
@@ -1186,7 +1304,7 @@ void app_main(void)
 {
     ESP_LOGI(
         TAG,
-        "NODE_START,build=TXWAIT_V1,node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
+        "NODE_START,build=TXWAIT_V2_RETX,node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
         ",scl_gpio=%d,imu_addr=0x%02X,fifo_odr_hz=120",
         (unsigned)NODE_ID,
         (unsigned)ESPNOW_CHANNEL,
@@ -1236,9 +1354,16 @@ void app_main(void)
         8,
         sizeof(sync_request_item_t)
     );
+    retransmit_request_queue = xQueueCreate(
+        8,
+        sizeof(retransmit_request_packet_t)
+    );
+    retransmit_cache_mutex = xSemaphoreCreateMutex();
 
-    if (sync_request_queue == NULL) {
-        ESP_LOGE(TAG, "SYNC queue creation failed");
+    if (sync_request_queue == NULL ||
+        retransmit_request_queue == NULL ||
+        retransmit_cache_mutex == NULL) {
+        ESP_LOGE(TAG, "SYNC or retransmit queue/cache creation failed");
         return;
     }
 
@@ -1255,6 +1380,18 @@ void app_main(void)
         NULL
     ) != pdPASS) {
         ESP_LOGE(TAG, "SYNC response task creation failed");
+        return;
+    }
+
+    if (xTaskCreate(
+        retransmit_task,
+        "retransmit",
+        4096,
+        NULL,
+        5,
+        NULL
+    ) != pdPASS) {
+        ESP_LOGE(TAG, "Retransmit task creation failed");
         return;
     }
 

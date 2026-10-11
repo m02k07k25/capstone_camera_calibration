@@ -4,6 +4,7 @@
 
 - main/espnow_node.c: I2C IMU FIFO를 읽어 ESP-NOW로 전송하는 노드 펌웨어
 - main/espnow_gateway.c: 노드 패킷 수신, 시간 동기화, UART CSV 출력 게이트웨이 펌웨어
+- main/node_test.c: IMU 없이 합성 샘플을 전송하는 노드 시험 펌웨어
 - main/imu_test.c: ESP-NOW 없이 IMU FIFO를 읽어 센서 샘플 수와 raw 값을 확인하는 테스트 펌웨어
 
 ## 빌드
@@ -16,6 +17,10 @@ ESP-IDF 환경을 활성화한 뒤 저장소 루트에서 실행합니다. 기�
 게이트웨이는 역할을 바꿔 빌드합니다.
 
     idf.py -D ESPNOW_ROLE=gateway build
+
+노드 ID는 1~8로 지정합니다. 여러 노드를 사용할 때는 ID마다 따로 빌드하고 플래시합니다.
+
+    idf.py -D ESPNOW_ROLE=node -D ESPNOW_NODE_ID=1 build
 
 IMU만 단독으로 확인할 때는 아래 역할로 빌드하고 시리얼 모니터를 엽니다.
 
@@ -35,7 +40,26 @@ UART 콘솔에서는 PC 시리얼 모니터 baud도 921600으로 맞춰야 합�
 ## 기본 하드웨어 설정
 
 - ESP-NOW 채널: 1
-- 노드 ID 기본값: 1 (main/espnow_node.c의 NODE_ID를 노드마다 다르게 설정)
+- 노드 ID: 1~8 (`ESPNOW_NODE_ID` 빌드 옵션으로 지정)
 - IMU I2C: 포트 0, SDA GPIO 8, SCL GPIO 10, 주소 0x6B
 
 노드를 여러 대 사용할 때는 각 노드의 ID가 겹치지 않게 펌웨어를 설정하세요.
+
+## 패킷 누락 복구
+
+게이트웨이는 노드별 데이터 패킷 순번에서 공백을 발견하면 해당 노드에 10바이트 재전송 요청을 ESP-NOW 브로드캐스트합니다. 노드는 최근 16개 데이터 패킷을 보관하고, 게이트웨이는 최대 8개 후속 패킷을 순서대로 보관합니다. 누락 구간은 약 20ms 간격으로 최대 3회 요청하며, 80ms 안에 복구되지 않으면 남은 누락을 기록하고 수신을 이어갑니다.
+
+이는 제한된 시간과 버퍼 안에서 동작하는 복구 기능입니다. 노드 캐시가 덮어써졌거나 요청·응답이 모두 유실되면 누락 데이터는 복원되지 않습니다. 기능을 사용하려면 게이트웨이와 노드 펌웨어를 모두 이 버전으로 업데이트해야 합니다.
+
+## IMU 없이 노드 동기화 시험
+
+`node_test` 역할은 IMU 센서 없이 120Hz 샘플을 만들어 게이트웨이와 같은 ESP-NOW 패킷 형식으로 전송합니다. 게이트웨이의 시간 동기화와 패킷 재전송 요청에 응답합니다. 샘플 5개를 한 데이터 패킷으로 묶으며, 게이트웨이의 센서 시계 보정 기준 때문에 유효한 센서 시각은 실행 후 약 15초가 지나야 확인할 수 있습니다.
+
+각 테스트 보드의 노드 ID는 1~8 중 서로 다르게 지정하고, 보드마다 별도 빌드 디렉터리를 사용합니다.
+
+    idf.py -B build-node-test-1 -D ESPNOW_ROLE=node_test -D ESPNOW_NODE_ID=1 build
+    idf.py -B build-node-test-1 flash monitor
+
+다른 보드는 빌드 디렉터리와 `ESPNOW_NODE_ID`를 해당 ID로 바꿉니다. 실행 중 10초마다 `NODE_TEST_HEALTH` 요약이 출력됩니다. 게이트웨이의 `DATA` CSV에서 `sensor_gateway_us`가 `-1`이 아닌 값으로 바뀌는지 확인하면 센서 시계 보정까지 완료된 것입니다.
+
+8개 노드를 켜면 게이트웨이가 초당 최대 960개의 DATA 행을 출력합니다. UART0 921600 설정에서는 CSV 출력이 병목이 될 수 있으므로 GATEWAY_HEALTH의 `data_print_drops_total`과 각 NODE_HEALTH의 samples를 함께 확인하세요.
