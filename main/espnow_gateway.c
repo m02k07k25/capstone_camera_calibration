@@ -18,8 +18,10 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "sdkconfig.h"
+#if !defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
+#endif
 
 #define TAG "ESPNOW_GATEWAY"
 #define ESPNOW_CHANNEL 1
@@ -31,6 +33,14 @@
 
 #define MAX_FIFO_EVENTS 16
 #define MAX_NODE_ID 8
+#define RX_QUEUE_LENGTH 64
+#define DATA_PRINT_QUEUE_LENGTH 128
+#define FIFO_TAG_GYRO 0x01
+#define FIFO_TAG_ACCEL 0x02
+#define FIFO_TAG_TIMESTAMP 0x04
+#define HEALTH_REPORT_INTERVAL_US 10000000LL
+#define DEBUG_TRACE_INTERVAL_US 10000000LL
+#define NODE_STALE_TIMEOUT_US 1000000LL
 
 #define RX_KIND_HEARTBEAT 1
 #define RX_KIND_IMU_DATA  2
@@ -46,6 +56,11 @@
 #define SENSOR_CLOCK_MAX_GAP_US 5000000LL
 #define SENSOR_CLOCK_MAX_RESIDUAL_US 1000.0
 #define ENABLE_DATA_CSV_PRINT 1
+#if ENABLE_DATA_CSV_PRINT
+#define DATA_PRINT_QUEUE_CAPACITY DATA_PRINT_QUEUE_LENGTH
+#else
+#define DATA_PRINT_QUEUE_CAPACITY 0
+#endif
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -82,7 +97,7 @@ typedef struct __attribute__((packed)) {
     uint8_t node_id;
     uint32_t packet_seq;
     uint8_t word_count;
-    uint32_t fifo_overflow_count;
+    uint32_t fifo_overflow_flag;
     int64_t tx_time_us;
 
     uint8_t sensor_anchor_valid;
@@ -91,6 +106,21 @@ typedef struct __attribute__((packed)) {
 
     fifo_event_t events[MAX_FIFO_EVENTS];
 } imu_data_packet_t;
+
+typedef struct {
+    uint8_t node_id;
+    uint32_t packet_seq;
+    int64_t packet_tx_us;
+    int64_t gateway_rx_us;
+    uint32_t sensor_ticks;
+    int64_t sensor_gateway_us;
+    int16_t gyro_x;
+    int16_t gyro_y;
+    int16_t gyro_z;
+    int16_t accel_x;
+    int16_t accel_y;
+    int16_t accel_z;
+} data_print_item_t;
 
 #define IMU_DATA_HEADER_SIZE offsetof(imu_data_packet_t, events)
 
@@ -126,31 +156,143 @@ typedef struct {
     uint32_t ticks[SENSOR_CLOCK_HISTORY_SIZE];
     int64_t node_us[SENSOR_CLOCK_HISTORY_SIZE];
     double us_per_tick;
+    double max_residual_us;
 } sensor_clock_state_t;
+
+typedef struct {
+    bool have_gyro;
+    bool have_accel;
+    bool have_timestamp;
+    int16_t gyro_x;
+    int16_t gyro_y;
+    int16_t gyro_z;
+    int16_t accel_x;
+    int16_t accel_y;
+    int16_t accel_z;
+    uint32_t timestamp_ticks;
+} sample_assembly_t;
+
+typedef struct {
+    sample_assembly_t sample;
+    bool seen;
+    bool have_last_packet_seq;
+    bool have_last_heartbeat_seq;
+    uint32_t last_packet_seq;
+    uint32_t last_heartbeat_seq;
+    int64_t last_rx_us;
+    int64_t last_time_check_us;
+    int64_t last_anchor_log_us;
+    int64_t last_sample_time_log_us;
+    uint32_t heartbeats;
+    uint32_t heartbeat_gap_events;
+    uint32_t sync_responses;
+    uint32_t invalid_sync_responses;
+    uint32_t data_packets;
+    uint32_t samples;
+    uint32_t words;
+    uint32_t gyro_events;
+    uint32_t accel_events;
+    uint32_t timestamp_events;
+    uint32_t unknown_events;
+    uint32_t packet_gaps;
+    uint32_t missing_packets;
+    uint32_t sequence_non_forward_events;
+    uint32_t partial_samples_discarded;
+    uint32_t overflow_packets;
+    uint32_t clock_resets;
+    uint32_t clock_fit_rejections;
+} node_runtime_t;
+
+typedef struct {
+    uint32_t queue_drops;
+    uint32_t empty_payloads;
+    uint32_t invalid_lengths;
+    uint32_t invalid_magic;
+    uint32_t invalid_node_ids;
+    uint32_t invalid_word_counts;
+    uint32_t sync_request_api_ok;
+    uint32_t sync_request_api_fail;
+    uint32_t pc_sync_requests;
+    uint32_t pc_sync_invalid_lines;
+    uint32_t pc_sync_responses;
+    uint32_t pc_sync_tx_timeouts;
+    UBaseType_t queue_high_water;
+} gateway_diagnostics_t;
 
 static const uint8_t broadcast_mac[6] = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff
 };
 
 static QueueHandle_t rx_queue;
-static volatile uint32_t rx_queue_drop_total;
+static QueueHandle_t data_print_queue;
+static portMUX_TYPE gateway_diagnostics_lock = portMUX_INITIALIZER_UNLOCKED;
+static gateway_diagnostics_t gateway_diagnostics;
+static uint32_t data_print_drops_total;
+static UBaseType_t data_print_queue_high_water;
 
 static sync_state_t sync_states[MAX_NODE_ID + 1];
 static sensor_clock_state_t sensor_clocks[MAX_NODE_ID + 1];
+static node_runtime_t node_runtime[MAX_NODE_ID + 1];
 
-static int64_t last_sample_time_log_us[MAX_NODE_ID + 1];
-static int64_t last_anchor_log_us[MAX_NODE_ID + 1];
+static void gateway_diagnostics_increment(uint32_t *counter)
+{
+    portENTER_CRITICAL(&gateway_diagnostics_lock);
+    (*counter)++;
+    portEXIT_CRITICAL(&gateway_diagnostics_lock);
+}
 
-static uint32_t last_packet_seq[MAX_NODE_ID + 1];
-static bool have_last_packet_seq[MAX_NODE_ID + 1];
+static void gateway_diagnostics_note_queue_depth(UBaseType_t depth)
+{
+    portENTER_CRITICAL(&gateway_diagnostics_lock);
+    if (depth > gateway_diagnostics.queue_high_water) {
+        gateway_diagnostics.queue_high_water = depth;
+    }
+    portEXIT_CRITICAL(&gateway_diagnostics_lock);
+}
 
-static uint32_t summary_packets[MAX_NODE_ID + 1];
-static uint32_t summary_words[MAX_NODE_ID + 1];
-static uint32_t summary_gyro[MAX_NODE_ID + 1];
-static uint32_t summary_accel[MAX_NODE_ID + 1];
-static uint32_t summary_timestamp[MAX_NODE_ID + 1];
-static uint32_t summary_packet_gap[MAX_NODE_ID + 1];
-static uint32_t summary_fifo_overflow[MAX_NODE_ID + 1];
+static void reset_sample_assembly(sample_assembly_t *sample)
+{
+    memset(sample, 0, sizeof(*sample));
+}
+
+static bool sample_assembly_is_partial(const sample_assembly_t *sample)
+{
+    return sample->have_gyro || sample->have_accel || sample->have_timestamp;
+}
+
+static void data_print_task(void *arg)
+{
+    (void)arg;
+    data_print_item_t item;
+
+    while (true) {
+        if (xQueueReceive(
+                data_print_queue,
+                &item,
+                portMAX_DELAY
+            ) != pdTRUE) {
+            continue;
+        }
+
+        flockfile(stdout);
+        printf(
+            "DATA,%u,%" PRIu32 ",%" PRId64 ",%" PRId64
+            ",%" PRIu32 ",%" PRId64
+            ",%" PRId16 ",%" PRId16 ",%" PRId16
+            ",%" PRId16 ",%" PRId16 ",%" PRId16 "\n",
+            (unsigned)item.node_id,
+            item.packet_seq,
+            item.packet_tx_us,
+            item.gateway_rx_us,
+            item.sensor_ticks,
+            item.sensor_gateway_us,
+            item.gyro_x, item.gyro_y, item.gyro_z,
+            item.accel_x, item.accel_y, item.accel_z
+        );
+        fflush(stdout);
+        funlockfile(stdout);
+    }
+}
 
 static void init_wifi(void)
 {
@@ -177,9 +319,12 @@ static void init_wifi(void)
 
 static void enqueue_item(const rx_item_t *item)
 {
-    if (xQueueSend(rx_queue, item, 0) != pdTRUE) {
-        rx_queue_drop_total++;
+    if (rx_queue == NULL || xQueueSend(rx_queue, item, 0) != pdTRUE) {
+        gateway_diagnostics_increment(&gateway_diagnostics.queue_drops);
+        return;
     }
+
+    gateway_diagnostics_note_queue_depth(uxQueueMessagesWaiting(rx_queue));
 }
 
 static void on_data_received(
@@ -191,6 +336,7 @@ static void on_data_received(
     (void)recv_info;
 
     if (data == NULL || data_len <= 0) {
+        gateway_diagnostics_increment(&gateway_diagnostics.empty_payloads);
         return;
     }
 
@@ -203,6 +349,11 @@ static void on_data_received(
 
         if (packet.magic != SYNC_RESP_MAGIC ||
             packet.node_id == 0 || packet.node_id > MAX_NODE_ID) {
+            if (packet.magic != SYNC_RESP_MAGIC) {
+                gateway_diagnostics_increment(&gateway_diagnostics.invalid_magic);
+            } else {
+                gateway_diagnostics_increment(&gateway_diagnostics.invalid_node_ids);
+            }
             return;
         }
 
@@ -221,6 +372,11 @@ static void on_data_received(
 
         if (packet.magic != HEARTBEAT_MAGIC ||
             packet.node_id == 0 || packet.node_id > MAX_NODE_ID) {
+            if (packet.magic != HEARTBEAT_MAGIC) {
+                gateway_diagnostics_increment(&gateway_diagnostics.invalid_magic);
+            } else {
+                gateway_diagnostics_increment(&gateway_diagnostics.invalid_node_ids);
+            }
             return;
         }
 
@@ -235,15 +391,25 @@ static void on_data_received(
 
     if (length < IMU_DATA_HEADER_SIZE ||
         length > sizeof(imu_data_packet_t)) {
+        gateway_diagnostics_increment(&gateway_diagnostics.invalid_lengths);
         return;
     }
 
     imu_data_packet_t packet = {0};
     memcpy(&packet, data, length);
 
-    if (packet.magic != IMU_DATA_MAGIC ||
-        packet.node_id == 0 || packet.node_id > MAX_NODE_ID ||
-        packet.word_count == 0 || packet.word_count > MAX_FIFO_EVENTS) {
+    if (packet.magic != IMU_DATA_MAGIC) {
+        gateway_diagnostics_increment(&gateway_diagnostics.invalid_magic);
+        return;
+    }
+
+    if (packet.node_id == 0 || packet.node_id > MAX_NODE_ID) {
+        gateway_diagnostics_increment(&gateway_diagnostics.invalid_node_ids);
+        return;
+    }
+
+    if (packet.word_count == 0 || packet.word_count > MAX_FIFO_EVENTS) {
+        gateway_diagnostics_increment(&gateway_diagnostics.invalid_word_counts);
         return;
     }
 
@@ -252,6 +418,7 @@ static void on_data_received(
         (size_t)packet.word_count * sizeof(fifo_event_t);
 
     if (length != expected_length) {
+        gateway_diagnostics_increment(&gateway_diagnostics.invalid_lengths);
         return;
     }
 
@@ -282,14 +449,12 @@ static void sync_request_task(void *arg)
         );
 
         if (err == ESP_OK) {
-            ESP_LOGI(
-                TAG,
-                "SYNC_REQ,seq=%" PRIu32 ",t0_us=%" PRId64,
-                request.sequence, request.t0_us
+            gateway_diagnostics_increment(
+                &gateway_diagnostics.sync_request_api_ok
             );
         } else {
-            ESP_LOGE(
-                TAG, "SYNC_REQ send failed: %s", esp_err_to_name(err)
+            gateway_diagnostics_increment(
+                &gateway_diagnostics.sync_request_api_fail
             );
         }
 
@@ -310,6 +475,7 @@ static void process_sync_response(
     if (response->t0_us < 0 || response->t1_us < 0 ||
         t3_us < response->t0_us ||
         response->t2_us < response->t1_us) {
+        node_runtime[node_id].invalid_sync_responses++;
         return;
     }
 
@@ -318,12 +484,18 @@ static void process_sync_response(
         (response->t2_us - response->t1_us);
 
     if (rtt_us < 0) {
+        node_runtime[node_id].invalid_sync_responses++;
         return;
     }
 
     int64_t offset_us =
         ((response->t1_us - response->t0_us) +
          (response->t2_us - t3_us)) / 2;
+
+    node_runtime_t *node = &node_runtime[node_id];
+    node->seen = true;
+    node->last_rx_us = t3_us;
+    node->sync_responses++;
 
     sync_state_t *state = &sync_states[node_id];
     state->rtt_us[state->count] = rtt_us;
@@ -366,7 +538,7 @@ static void process_sync_response(
         state->valid = true;
         state->count = 0;
 
-        ESP_LOGI(
+        ESP_LOGD(
             TAG,
             "SYNC_ESTIMATE,node=%u,offset_us=%" PRId64
             ",best_rtt_us=%" PRId64,
@@ -375,7 +547,7 @@ static void process_sync_response(
         );
     }
 
-    ESP_LOGI(
+    ESP_LOGD(
         TAG,
         "SYNC_RESULT,node=%u,seq=%" PRIu32
         ",t0=%" PRId64 ",t1=%" PRId64
@@ -409,7 +581,13 @@ static bool update_sensor_clock(
             memset(state, 0, sizeof(*state));
             memset(&sync_states[node_id], 0, sizeof(sync_states[node_id]));
             reset = true;
-            ESP_LOGW(TAG, "SENSOR_CLOCK_RESET,node=%u", (unsigned)node_id);
+            node_runtime[node_id].clock_resets++;
+            ESP_LOGW(
+                TAG,
+                "SENSOR_CLOCK_RESET,node=%u,elapsed_us=%" PRId64
+                ",tick_step=%" PRIu32,
+                (unsigned)node_id, elapsed, tick_step
+            );
         } else if (elapsed < SENSOR_CLOCK_INTERVAL_US) {
             return false;
         }
@@ -457,6 +635,7 @@ static bool update_sensor_clock(
     }
 
     if (sxx <= 0.0) {
+        node_runtime[node_id].clock_fit_rejections++;
         return reset;
     }
 
@@ -474,10 +653,13 @@ static bool update_sensor_clock(
         }
     }
 
+    state->max_residual_us = max_residual_us;
+
     /* Diagnostic limits, not a guarantee of synchronization accuracy. */
     if (!(us_per_tick >= 10.0 && us_per_tick <= 40.0) ||
         max_residual_us > SENSOR_CLOCK_MAX_RESIDUAL_US) {
-        ESP_LOGW(
+        node_runtime[node_id].clock_fit_rejections++;
+        ESP_LOGD(
             TAG,
             "SENSOR_CLOCK_REJECT,node=%u,tick_us=%.6f,max_residual_us=%.1f",
             (unsigned)node_id, us_per_tick, max_residual_us
@@ -486,9 +668,10 @@ static bool update_sensor_clock(
     }
 
     state->us_per_tick = us_per_tick;
+    state->max_residual_us = max_residual_us;
     state->valid = true;
 
-    ESP_LOGI(
+    ESP_LOGD(
         TAG,
         "SENSOR_CLOCK_ESTIMATE,node=%u,anchors=%u"
         ",span_us=%" PRId64 ",tick_us=%.6f,max_residual_us=%.1f",
@@ -525,6 +708,41 @@ static int64_t convert_sensor_ticks_to_gateway_us(
     return anchor_node_us + rounded_delta_us - node_gateway_offset_us;
 }
 
+static void process_heartbeat(
+    const heartbeat_packet_t *packet,
+    int64_t rx_time_us
+)
+{
+    const uint8_t node_id = packet->node_id;
+    if (node_id == 0 || node_id > MAX_NODE_ID) {
+        return;
+    }
+
+    node_runtime_t *node = &node_runtime[node_id];
+    node->seen = true;
+    node->last_rx_us = rx_time_us;
+    node->heartbeats++;
+
+    if (node->have_last_heartbeat_seq) {
+        const uint32_t expected = node->last_heartbeat_seq + 1;
+        if (packet->sequence != expected) {
+            node->heartbeat_gap_events++;
+        }
+    }
+
+    node->last_heartbeat_seq = packet->sequence;
+    node->have_last_heartbeat_seq = true;
+}
+
+static void discard_partial_sample(node_runtime_t *node)
+{
+    if (sample_assembly_is_partial(&node->sample)) {
+        node->partial_samples_discarded++;
+    }
+
+    reset_sample_assembly(&node->sample);
+}
+
 static void process_imu_data(
     const imu_data_packet_t *packet,
     int64_t rx_time_us
@@ -535,17 +753,8 @@ static void process_imu_data(
         return;
     }
 
-    static int64_t last_time_check_us[MAX_NODE_ID + 1];
-    static bool have_gyro[MAX_NODE_ID + 1];
-    static bool have_accel[MAX_NODE_ID + 1];
-    static bool have_timestamp[MAX_NODE_ID + 1];
-    static int16_t gyro_x[MAX_NODE_ID + 1];
-    static int16_t gyro_y[MAX_NODE_ID + 1];
-    static int16_t gyro_z[MAX_NODE_ID + 1];
-    static int16_t accel_x[MAX_NODE_ID + 1];
-    static int16_t accel_y[MAX_NODE_ID + 1];
-    static int16_t accel_z[MAX_NODE_ID + 1];
-    static uint32_t sensor_timestamp_ticks[MAX_NODE_ID + 1];
+    node_runtime_t *node = &node_runtime[node_id];
+    sample_assembly_t *sample = &node->sample;
 
     const uint32_t anchor_ticks = packet->sensor_anchor_ticks;
     const int64_t anchor_node_us = packet->sensor_anchor_node_us;
@@ -554,35 +763,36 @@ static void process_imu_data(
 
     if (anchor_valid &&
         update_sensor_clock(node_id, anchor_ticks, anchor_node_us)) {
-        have_gyro[node_id] = false;
-        have_accel[node_id] = false;
-        have_timestamp[node_id] = false;
-        have_last_packet_seq[node_id] = false;
-        summary_fifo_overflow[node_id] = 0;
+        discard_partial_sample(node);
     }
 
     const sync_state_t *sync = &sync_states[node_id];
     const bool sample_time_valid =
         sync->valid && anchor_valid && sensor_clocks[node_id].valid;
 
+    node->seen = true;
+    node->last_rx_us = rx_time_us;
+    node->data_packets++;
+    node->words += packet->word_count;
+
     if (anchor_valid && sync->valid &&
-        (last_anchor_log_us[node_id] == 0 ||
-         rx_time_us - last_anchor_log_us[node_id] >= 1000000LL)) {
-        ESP_LOGI(
+        (node->last_anchor_log_us == 0 ||
+         rx_time_us - node->last_anchor_log_us >= DEBUG_TRACE_INTERVAL_US)) {
+        ESP_LOGD(
             TAG,
             "SENSOR_ANCHOR,node=%u,sensor_ticks=%" PRIu32
             ",node_us=%" PRId64 ",gateway_us=%" PRId64,
             (unsigned)node_id, anchor_ticks, anchor_node_us,
             anchor_node_us - sync->selected_offset_us
         );
-        last_anchor_log_us[node_id] = rx_time_us;
+        node->last_anchor_log_us = rx_time_us;
     }
 
     if (sync->valid &&
-        rx_time_us - last_time_check_us[node_id] >= 1000000LL) {
+        rx_time_us - node->last_time_check_us >= DEBUG_TRACE_INTERVAL_US) {
         int64_t gw_tx_est_us =
             packet->tx_time_us - sync->selected_offset_us;
-        ESP_LOGI(
+        ESP_LOGD(
             TAG,
             "TIME_CHECK,node=%u,seq=%" PRIu32
             ",node_tx_us=%" PRId64 ",offset_us=%" PRId64
@@ -592,60 +802,62 @@ static void process_imu_data(
             packet->tx_time_us, sync->selected_offset_us,
             gw_tx_est_us, rx_time_us, rx_time_us - gw_tx_est_us
         );
-        last_time_check_us[node_id] = rx_time_us;
+        node->last_time_check_us = rx_time_us;
     }
 
-    summary_packets[node_id]++;
-    summary_words[node_id] += packet->word_count;
-
-    if (have_last_packet_seq[node_id]) {
-        uint32_t expected = last_packet_seq[node_id] + 1;
+    if (node->have_last_packet_seq) {
+        const uint32_t expected = node->last_packet_seq + 1;
         if (packet->packet_seq != expected) {
-            if (packet->packet_seq > expected) {
-                summary_packet_gap[node_id] += packet->packet_seq - expected;
+            const uint32_t missing = packet->packet_seq - expected;
+            node->packet_gaps++;
+            if (missing < 0x80000000u) {
+                node->missing_packets += missing;
             } else {
-                summary_packet_gap[node_id]++;
+                node->sequence_non_forward_events++;
             }
+            discard_partial_sample(node);
         }
     }
 
-    last_packet_seq[node_id] = packet->packet_seq;
-    have_last_packet_seq[node_id] = true;
+    node->last_packet_seq = packet->packet_seq;
+    node->have_last_packet_seq = true;
 
-    if (packet->fifo_overflow_count > 0) {
-        summary_fifo_overflow[node_id] = packet->fifo_overflow_count;
+    if (packet->fifo_overflow_flag > 0) {
+        node->overflow_packets++;
     }
 
     for (uint8_t i = 0; i < packet->word_count; i++) {
         const fifo_event_t *event = &packet->events[i];
 
-        if (event->tag == 0x01) {
-            summary_gyro[node_id]++;
-            gyro_x[node_id] = event->x;
-            gyro_y[node_id] = event->y;
-            gyro_z[node_id] = event->z;
-            have_gyro[node_id] = true;
-        } else if (event->tag == 0x02) {
-            summary_accel[node_id]++;
-            accel_x[node_id] = event->x;
-            accel_y[node_id] = event->y;
-            accel_z[node_id] = event->z;
-            have_accel[node_id] = true;
-        } else if (event->tag == 0x04) {
-            summary_timestamp[node_id]++;
-            sensor_timestamp_ticks[node_id] = event->timestamp_ticks;
-            have_timestamp[node_id] = true;
+        if (event->tag == FIFO_TAG_GYRO) {
+            node->gyro_events++;
+            sample->gyro_x = event->x;
+            sample->gyro_y = event->y;
+            sample->gyro_z = event->z;
+            sample->have_gyro = true;
+        } else if (event->tag == FIFO_TAG_ACCEL) {
+            node->accel_events++;
+            sample->accel_x = event->x;
+            sample->accel_y = event->y;
+            sample->accel_z = event->z;
+            sample->have_accel = true;
+        } else if (event->tag == FIFO_TAG_TIMESTAMP) {
+            node->timestamp_events++;
+            sample->timestamp_ticks = event->timestamp_ticks;
+            sample->have_timestamp = true;
+        } else {
+            node->unknown_events++;
         }
 
-        if (have_gyro[node_id] &&
-            have_accel[node_id] &&
-            have_timestamp[node_id]) {
+        if (sample->have_gyro &&
+            sample->have_accel &&
+            sample->have_timestamp) {
             int64_t sample_gateway_us = -1;
 
             if (sample_time_valid) {
                 sample_gateway_us = convert_sensor_ticks_to_gateway_us(
                     node_id,
-                    sensor_timestamp_ticks[node_id],
+                    sample->timestamp_ticks,
                     anchor_ticks,
                     anchor_node_us,
                     sync->selected_offset_us
@@ -653,75 +865,182 @@ static void process_imu_data(
             }
 
             if (sample_time_valid &&
-                (last_sample_time_log_us[node_id] == 0 ||
-                 rx_time_us - last_sample_time_log_us[node_id] >= 1000000LL)) {
-                ESP_LOGI(
+                (node->last_sample_time_log_us == 0 ||
+                 rx_time_us - node->last_sample_time_log_us >= DEBUG_TRACE_INTERVAL_US)) {
+                ESP_LOGD(
                     TAG,
                     "SAMPLE_TIME_CHECK,node=%u"
                     ",sample_ticks=%" PRIu32 ",anchor_ticks=%" PRIu32
                     ",anchor_gateway_us=%" PRId64
                     ",sample_gateway_us=%" PRId64 ",tick_us=%.6f",
                     (unsigned)node_id,
-                    sensor_timestamp_ticks[node_id], anchor_ticks,
+                    sample->timestamp_ticks, anchor_ticks,
                     anchor_node_us - sync->selected_offset_us,
                     sample_gateway_us, sensor_clocks[node_id].us_per_tick
                 );
-                last_sample_time_log_us[node_id] = rx_time_us;
+                node->last_sample_time_log_us = rx_time_us;
             }
             #if ENABLE_DATA_CSV_PRINT
-            printf(
-                "DATA,%u,%" PRIu32 ",%" PRId64 ",%" PRId64
-                ",%" PRIu32 ",%" PRId64
-                ",%" PRId16 ",%" PRId16 ",%" PRId16
-                ",%" PRId16 ",%" PRId16 ",%" PRId16 "\n",
-                (unsigned)node_id, packet->packet_seq,
-                packet->tx_time_us, rx_time_us,
-                sensor_timestamp_ticks[node_id], sample_gateway_us,
-                gyro_x[node_id], gyro_y[node_id], gyro_z[node_id],
-                accel_x[node_id], accel_y[node_id], accel_z[node_id]
-            );
+            const data_print_item_t row = {
+                .node_id = node_id,
+                .packet_seq = packet->packet_seq,
+                .packet_tx_us = packet->tx_time_us,
+                .gateway_rx_us = rx_time_us,
+                .sensor_ticks = sample->timestamp_ticks,
+                .sensor_gateway_us = sample_gateway_us,
+                .gyro_x = sample->gyro_x,
+                .gyro_y = sample->gyro_y,
+                .gyro_z = sample->gyro_z,
+                .accel_x = sample->accel_x,
+                .accel_y = sample->accel_y,
+                .accel_z = sample->accel_z
+            };
+
+            if (data_print_queue == NULL ||
+                xQueueSend(data_print_queue, &row, 0) != pdTRUE) {
+                data_print_drops_total++;
+            } else {
+                const UBaseType_t queue_depth =
+                    uxQueueMessagesWaiting(data_print_queue);
+                if (queue_depth > data_print_queue_high_water) {
+                    data_print_queue_high_water = queue_depth;
+                }
+            }
             #endif
 
-            have_gyro[node_id] = false;
-            have_accel[node_id] = false;
-            have_timestamp[node_id] = false;
+            node->samples++;
+            reset_sample_assembly(sample);
         }
     }
-    #if ENABLE_DATA_CSV_PRINT
-    fflush(stdout);
-    #endif
-}   
+}
 
-static void print_data_summary(void)
+static void print_health_summary(int64_t now_us, int64_t window_us)
 {
+    gateway_diagnostics_t diagnostics;
+    portENTER_CRITICAL(&gateway_diagnostics_lock);
+    diagnostics = gateway_diagnostics;
+    portEXIT_CRITICAL(&gateway_diagnostics_lock);
+
+    const UBaseType_t queue_depth =
+        rx_queue != NULL ? uxQueueMessagesWaiting(rx_queue) : 0;
+    const UBaseType_t data_print_depth =
+        data_print_queue != NULL
+            ? uxQueueMessagesWaiting(data_print_queue)
+            : 0;
+    ESP_LOGI(
+        TAG,
+        "GATEWAY_HEALTH,uptime_ms=%" PRId64 ",window_ms=%" PRId64
+        ",rx_queue_depth=%u,rx_queue_high_water=%u"
+        ",data_queue_depth=%u,data_queue_high_water=%u"
+        ",data_print_drops_total=%" PRIu32
+        ",rx_queue_drops_total=%" PRIu32
+        ",rx_empty_total=%" PRIu32 ",rx_bad_length_total=%" PRIu32
+        ",rx_bad_magic_total=%" PRIu32 ",rx_bad_node_total=%" PRIu32
+        ",rx_bad_word_count_total=%" PRIu32
+        ",sync_request_api_ok_total=%" PRIu32
+        ",sync_request_api_fail_total=%" PRIu32
+        ",pc_sync_requests_total=%" PRIu32
+        ",pc_sync_invalid_lines_total=%" PRIu32
+        ",pc_sync_responses_total=%" PRIu32
+        ",pc_sync_tx_timeouts_total=%" PRIu32,
+        now_us / 1000,
+        window_us / 1000,
+        (unsigned)queue_depth,
+        (unsigned)diagnostics.queue_high_water,
+        (unsigned)data_print_depth,
+        (unsigned)data_print_queue_high_water,
+        data_print_drops_total,
+        diagnostics.queue_drops,
+        diagnostics.empty_payloads,
+        diagnostics.invalid_lengths,
+        diagnostics.invalid_magic,
+        diagnostics.invalid_node_ids,
+        diagnostics.invalid_word_counts,
+        diagnostics.sync_request_api_ok,
+        diagnostics.sync_request_api_fail,
+        diagnostics.pc_sync_requests,
+        diagnostics.pc_sync_invalid_lines,
+        diagnostics.pc_sync_responses,
+        diagnostics.pc_sync_tx_timeouts
+    );
+
     for (uint8_t node_id = 1; node_id <= MAX_NODE_ID; node_id++) {
-        if (summary_packets[node_id] == 0) {
+        node_runtime_t *node = &node_runtime[node_id];
+        if (!node->seen) {
             continue;
         }
 
+        const int64_t rx_age_us = now_us - node->last_rx_us;
+        const char *link_state =
+            rx_age_us <= NODE_STALE_TIMEOUT_US ? "online" : "stale";
+        const sync_state_t *sync = &sync_states[node_id];
+        const sensor_clock_state_t *sensor_clock = &sensor_clocks[node_id];
+
         ESP_LOGI(
             TAG,
-            "DATA_SUMMARY node=%u"
-            " packets=%" PRIu32 " words=%" PRIu32
-            " gyro=%" PRIu32 " accel=%" PRIu32
-            " timestamp=%" PRIu32 " packet_gap=%" PRIu32
-            " fifo_overflow=%" PRIu32 " queue_drop=%" PRIu32,
-            (unsigned)node_id,
-            summary_packets[node_id], summary_words[node_id],
-            summary_gyro[node_id], summary_accel[node_id],
-            summary_timestamp[node_id], summary_packet_gap[node_id],
-            summary_fifo_overflow[node_id], rx_queue_drop_total
+            "NODE_HEALTH,node=%u,link=%s,window_ms=%" PRId64
+            ",rx_age_ms=%" PRId64
+            ",heartbeat_rx=%" PRIu32 ",heartbeat_gap_events=%" PRIu32
+            ",sync_responses=%" PRIu32 ",sync_invalid=%" PRIu32
+            ",imu_packets=%" PRIu32
+            ",samples=%" PRIu32 ",words=%" PRIu32
+            ",gyro=%" PRIu32 ",accel=%" PRIu32
+            ",timestamp=%" PRIu32 ",unknown_tags=%" PRIu32
+            ",packet_gap_events=%" PRIu32 ",missing_packets=%" PRIu32
+            ",sequence_non_forward_events=%" PRIu32
+            ",partial_samples_discarded=%" PRIu32
+            ",overflow_packets=%" PRIu32 ",clock_resets=%" PRIu32
+            ",clock_fit_rejects=%" PRIu32
+            ",sync_valid=%u,offset_us=%" PRId64 ",best_rtt_us=%" PRId64
+            ",sensor_clock_valid=%u,tick_us=%.6f,clock_residual_us=%.1f",
+            (unsigned)node_id, link_state, window_us / 1000, rx_age_us / 1000,
+            node->heartbeats, node->heartbeat_gap_events,
+            node->sync_responses, node->invalid_sync_responses,
+            node->data_packets,
+            node->samples, node->words,
+            node->gyro_events, node->accel_events,
+            node->timestamp_events, node->unknown_events,
+            node->packet_gaps, node->missing_packets,
+            node->sequence_non_forward_events,
+            node->partial_samples_discarded,
+            node->overflow_packets, node->clock_resets,
+            node->clock_fit_rejections,
+            sync->valid ? 1U : 0U,
+            sync->selected_offset_us, sync->selected_rtt_us,
+            sensor_clock->valid ? 1U : 0U,
+            sensor_clock->us_per_tick, sensor_clock->max_residual_us
         );
 
-        summary_packets[node_id] = 0;
-        summary_words[node_id] = 0;
-        summary_gyro[node_id] = 0;
-        summary_accel[node_id] = 0;
-        summary_timestamp[node_id] = 0;
-        summary_packet_gap[node_id] = 0;
+        node->heartbeats = 0;
+        node->heartbeat_gap_events = 0;
+        node->sync_responses = 0;
+        node->invalid_sync_responses = 0;
+        node->data_packets = 0;
+        node->samples = 0;
+        node->words = 0;
+        node->gyro_events = 0;
+        node->accel_events = 0;
+        node->timestamp_events = 0;
+        node->unknown_events = 0;
+        node->packet_gaps = 0;
+        node->missing_packets = 0;
+        node->sequence_non_forward_events = 0;
+        node->partial_samples_discarded = 0;
+        node->overflow_packets = 0;
+        node->clock_resets = 0;
+        node->clock_fit_rejections = 0;
     }
 }
+#if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
+#define CONSOLE_TRANSPORT "USB_SERIAL_JTAG"
+#define CONSOLE_BAUDRATE_LABEL "n/a"
+#else
 #define PC_SYNC_UART UART_NUM_0
+#define CONSOLE_TRANSPORT "UART0"
+#define STRINGIFY_INNER(value) #value
+#define STRINGIFY(value) STRINGIFY_INNER(value)
+#define CONSOLE_BAUDRATE_LABEL STRINGIFY(CONFIG_ESP_CONSOLE_UART_BAUDRATE)
+#endif
 
 static bool parse_pc_sync_request(
     const char *line,
@@ -761,10 +1080,11 @@ static bool parse_pc_sync_request(
     return true;
 }
 
-static void init_pc_sync_uart(void)
+static void init_pc_sync_console(void)
 {
     fflush(stdout);
 
+#if !defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
     if (!uart_is_driver_installed(PC_SYNC_UART)) {
         ESP_ERROR_CHECK(
             uart_driver_install(
@@ -790,6 +1110,46 @@ static void init_pc_sync_uart(void)
     );
 
     uart_vfs_dev_use_driver(PC_SYNC_UART);
+#else
+    setvbuf(stdin, NULL, _IONBF, 0);
+#endif
+}
+
+static int read_pc_sync_char(void)
+{
+#if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
+    int ch = fgetc(stdin);
+    if (ch == EOF) {
+        clearerr(stdin);
+    }
+    return ch;
+#else
+    uint8_t ch;
+    int received = uart_read_bytes(
+        PC_SYNC_UART,
+        &ch,
+        1,
+        portMAX_DELAY
+    );
+
+    return received == 1 ? (int)ch : EOF;
+#endif
+}
+
+static esp_err_t wait_for_pc_sync_response_tx(void)
+{
+    if (fflush(stdout) != 0) {
+        return ESP_FAIL;
+    }
+
+#if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
+    return ESP_OK;
+#else
+    return uart_wait_tx_done(
+        PC_SYNC_UART,
+        pdMS_TO_TICKS(100)
+    );
+#endif
 }
 
 static void pc_sync_task(void *arg)
@@ -801,19 +1161,12 @@ static void pc_sync_task(void *arg)
     bool discard = false;
 
     while (true) {
-        uint8_t ch;
-
-        int received = uart_read_bytes(
-            PC_SYNC_UART,
-            &ch,
-            1,
-            portMAX_DELAY
-        );
-
-        if (received != 1) {
+        int input_char = read_pc_sync_char();
+        if (input_char == EOF) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
+        uint8_t ch = (uint8_t)input_char;
 
         if (ch == '\r') {
             continue;
@@ -849,18 +1202,20 @@ static void pc_sync_task(void *arg)
         discard = false;
 
         if (!valid) {
+            gateway_diagnostics_increment(
+                &gateway_diagnostics.pc_sync_invalid_lines
+            );
             continue;
         }
+
+        gateway_diagnostics_increment(
+            &gateway_diagnostics.pc_sync_requests
+        );
 
         /* 일반 DATA/로그 출력과 응답이 섞이지 않도록 잠금 */
         flockfile(stdout);
 
-        fflush(stdout);
-
-        esp_err_t err = uart_wait_tx_done(
-            PC_SYNC_UART,
-            pdMS_TO_TICKS(100)
-        );
+        esp_err_t err = wait_for_pc_sync_response_tx();
 
         if (err == ESP_OK) {
             /* 응답 출력을 시작하기 직전의 Gateway 시각 */
@@ -877,6 +1232,13 @@ static void pc_sync_task(void *arg)
             );
 
             fflush(stdout);
+            gateway_diagnostics_increment(
+                &gateway_diagnostics.pc_sync_responses
+            );
+        } else {
+            gateway_diagnostics_increment(
+                &gateway_diagnostics.pc_sync_tx_timeouts
+            );
         }
 
         funlockfile(stdout);
@@ -885,7 +1247,7 @@ static void pc_sync_task(void *arg)
 
 void app_main(void)
 {
-    init_pc_sync_uart();
+    init_pc_sync_console();
 
     if (xTaskCreate(
             pc_sync_task,
@@ -900,15 +1262,46 @@ void app_main(void)
     }
 
     ESP_LOGI(TAG, "PC_SYNC_READY");
-    ESP_LOGI(TAG, "Gateway started");
 
-    rx_queue = xQueueCreate(64, sizeof(rx_item_t));
-
-    rx_queue = xQueueCreate(64, sizeof(rx_item_t));
+    rx_queue = xQueueCreate(RX_QUEUE_LENGTH, sizeof(rx_item_t));
     if (rx_queue == NULL) {
         ESP_LOGE(TAG, "RX queue creation failed");
         return;
     }
+
+#if ENABLE_DATA_CSV_PRINT
+    data_print_queue = xQueueCreate(
+        DATA_PRINT_QUEUE_LENGTH,
+        sizeof(data_print_item_t)
+    );
+    if (data_print_queue == NULL) {
+        ESP_LOGE(TAG, "DATA output queue creation failed");
+        return;
+    }
+
+    if (xTaskCreate(
+            data_print_task,
+            "data_print",
+            4096,
+            NULL,
+            3,
+            NULL
+        ) != pdPASS) {
+        ESP_LOGE(TAG, "DATA output task creation failed");
+        return;
+    }
+#endif
+
+    ESP_LOGI(
+        TAG,
+        "GATEWAY_START,channel=%u,console=%s,baud=%s,rx_queue_capacity=%u"
+        ",data_queue_capacity=%u",
+        (unsigned)ESPNOW_CHANNEL,
+        CONSOLE_TRANSPORT,
+        CONSOLE_BAUDRATE_LABEL,
+        (unsigned)RX_QUEUE_LENGTH,
+        (unsigned)DATA_PRINT_QUEUE_CAPACITY
+    );
 
     init_wifi();
     ESP_ERROR_CHECK(esp_now_init());
@@ -947,14 +1340,7 @@ void app_main(void)
                 rx_queue, &item, pdMS_TO_TICKS(100)
             ) == pdTRUE) {
             if (item.kind == RX_KIND_HEARTBEAT) {
-                ESP_LOGI(
-                    TAG,
-                    "RX,node=%u,seq=%" PRIu32
-                    ",tx_us=%" PRId64 ",rx_us=%" PRId64,
-                    (unsigned)item.heartbeat.node_id,
-                    item.heartbeat.sequence,
-                    item.heartbeat.tx_time_us, item.rx_time_us
-                );
+                process_heartbeat(&item.heartbeat, item.rx_time_us);
             } else if (item.kind == RX_KIND_IMU_DATA) {
                 process_imu_data(&item.imu_data, item.rx_time_us);
             } else if (item.kind == RX_KIND_SYNC_RESP) {
@@ -963,8 +1349,8 @@ void app_main(void)
         }
 
         int64_t now_us = esp_timer_get_time();
-        if (now_us - last_summary_us >= 1000000LL) {
-            print_data_summary();
+        if (now_us - last_summary_us >= HEALTH_REPORT_INTERVAL_US) {
+            print_health_summary(now_us, now_us - last_summary_us);
             last_summary_us = now_us;
         }
     }

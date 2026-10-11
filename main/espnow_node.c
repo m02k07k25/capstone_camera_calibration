@@ -32,6 +32,7 @@
 #define IMU_DATA_MAGIC  0x494D5531UL
 
 #define MAX_FIFO_EVENTS 16
+#define HEALTH_REPORT_INTERVAL_US 10000000LL
 
 static const uint8_t broadcast_mac[6] = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff
@@ -81,7 +82,7 @@ typedef struct __attribute__((packed)) {
     uint8_t node_id;
     uint32_t packet_seq;
     uint8_t word_count;
-    uint32_t fifo_overflow_count;
+    uint32_t fifo_overflow_flag;
     int64_t tx_time_us;
 
     uint8_t sensor_anchor_valid;
@@ -94,6 +95,13 @@ typedef struct __attribute__((packed)) {
 #define IMU_DATA_HEADER_SIZE \
     (sizeof(imu_data_packet_t) - \
      sizeof(fifo_event_t) * MAX_FIFO_EVENTS)
+
+_Static_assert(sizeof(heartbeat_packet_t) == 17, "Heartbeat layout mismatch");
+_Static_assert(sizeof(sync_request_packet_t) == 16, "Sync request layout mismatch");
+_Static_assert(sizeof(sync_response_packet_t) == 33, "Sync response layout mismatch");
+_Static_assert(sizeof(fifo_event_t) == 11, "FIFO event layout mismatch");
+_Static_assert(IMU_DATA_HEADER_SIZE == 35, "IMU header layout mismatch");
+_Static_assert(sizeof(imu_data_packet_t) == 211, "IMU packet layout mismatch");
 
 static SemaphoreHandle_t espnow_send_mutex;
 static uint32_t imu_data_packet_sequence;
@@ -118,8 +126,32 @@ typedef struct {
     uint32_t pending_block;
     uint32_t late_cb;
     uint32_t cb_queue_drop;
+    uint32_t heartbeat_send_ok;
+    uint32_t heartbeat_send_fail;
+    uint32_t sync_response_send_ok;
+    uint32_t sync_response_send_fail;
     int64_t cb_max_us;
 } espnow_tx_stats_t;
+
+typedef struct {
+    uint32_t fifo_words;
+    uint32_t gyro_samples;
+    uint32_t accel_samples;
+    uint32_t timestamp_samples;
+    uint32_t unknown_tags;
+    uint32_t overflow_observations;
+    uint32_t fifo_status_errors;
+    uint32_t fifo_data_errors;
+    uint32_t timestamp_anchor_errors;
+    uint32_t imu_packets_sent;
+    uint32_t imu_packet_send_failures;
+    uint16_t fifo_level_high_water;
+    uint8_t last_unknown_tag;
+    esp_err_t last_fifo_status_error;
+    esp_err_t last_fifo_data_error;
+    esp_err_t last_timestamp_anchor_error;
+    esp_err_t last_imu_send_error;
+} node_fifo_diagnostics_t;
 
 static QueueHandle_t espnow_send_done_queue;
 static portMUX_TYPE espnow_tx_stats_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -134,6 +166,7 @@ static int64_t espnow_pending_start_us;
  * ========================= */
 
 #define I2C_PORT        I2C_NUM_0
+/* GPIO8 is an ESP32-C3 strapping pin; validate the SDA level at reset. */
 #define I2C_SDA_GPIO    GPIO_NUM_8
 #define I2C_SCL_GPIO    GPIO_NUM_10
 
@@ -206,7 +239,29 @@ static void tx_stat_increment(uint32_t *counter)
     portEXIT_CRITICAL(&espnow_tx_stats_lock);
 }
 
-/* ESP-IDF 6.x callback: this runs in the Wi-Fi task, not an ISR. */
+static void tx_stat_record_heartbeat(esp_err_t result)
+{
+    portENTER_CRITICAL(&espnow_tx_stats_lock);
+    if (result == ESP_OK) {
+        espnow_tx_stats.heartbeat_send_ok++;
+    } else {
+        espnow_tx_stats.heartbeat_send_fail++;
+    }
+    portEXIT_CRITICAL(&espnow_tx_stats_lock);
+}
+
+static void tx_stat_record_sync_response(esp_err_t result)
+{
+    portENTER_CRITICAL(&espnow_tx_stats_lock);
+    if (result == ESP_OK) {
+        espnow_tx_stats.sync_response_send_ok++;
+    } else {
+        espnow_tx_stats.sync_response_send_fail++;
+    }
+    portEXIT_CRITICAL(&espnow_tx_stats_lock);
+}
+
+/* ESP-NOW send callbacks run in the Wi-Fi task, not in an ISR. */
 static void on_data_sent(
     const esp_now_send_info_t *tx_info,
     esp_now_send_status_t status
@@ -382,6 +437,10 @@ static void print_tx_summary(void)
         ",pending_block=%" PRIu32
         ",late_cb=%" PRIu32
         ",cb_queue_drop=%" PRIu32
+        ",heartbeat_send_ok=%" PRIu32
+        ",heartbeat_send_fail=%" PRIu32
+        ",sync_response_send_ok=%" PRIu32
+        ",sync_response_send_fail=%" PRIu32
         ",cb_max_us=%" PRId64,
         (unsigned)NODE_ID,
         stats.api_ok,
@@ -393,6 +452,10 @@ static void print_tx_summary(void)
         stats.pending_block,
         stats.late_cb,
         stats.cb_queue_drop,
+        stats.heartbeat_send_ok,
+        stats.heartbeat_send_fail,
+        stats.sync_response_send_ok,
+        stats.sync_response_send_fail,
         stats.cb_max_us
     );
 }
@@ -407,7 +470,7 @@ static void imu_data_packet_reset(
     packet->magic = IMU_DATA_MAGIC;
     packet->node_id = NODE_ID;
     packet->packet_seq = imu_data_packet_sequence++;
-    packet->fifo_overflow_count = overflow_seen ? 1U : 0U;
+    packet->fifo_overflow_flag = overflow_seen ? 1U : 0U;
 }
 static esp_err_t read_sensor_timestamp_anchor(
     uint32_t *sensor_ticks,
@@ -415,10 +478,11 @@ static esp_err_t read_sensor_timestamp_anchor(
 );
 
 static esp_err_t send_imu_data_packet(
-    imu_data_packet_t *packet
+    imu_data_packet_t *packet,
+    node_fifo_diagnostics_t *diagnostics
 )
 {
-    if (packet == NULL ||
+    if (packet == NULL || diagnostics == NULL ||
         packet->word_count == 0) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -452,11 +516,8 @@ static esp_err_t send_imu_data_packet(
 
         packet->sensor_anchor_valid = 1;
     } else {
-        ESP_LOGW(
-            TAG,
-            "Sensor timestamp anchor read failed: %s",
-            esp_err_to_name(anchor_err)
-        );
+        diagnostics->timestamp_anchor_errors++;
+        diagnostics->last_timestamp_anchor_error = anchor_err;
     }
 
     size_t packet_len =
@@ -469,6 +530,21 @@ static esp_err_t send_imu_data_packet(
         packet_len,
         offsetof(imu_data_packet_t, tx_time_us)
     );
+}
+
+static void send_fifo_packet(
+    imu_data_packet_t *packet,
+    node_fifo_diagnostics_t *diagnostics
+)
+{
+    const esp_err_t err = send_imu_data_packet(packet, diagnostics);
+
+    if (err == ESP_OK) {
+        diagnostics->imu_packets_sent++;
+    } else {
+        diagnostics->imu_packet_send_failures++;
+        diagnostics->last_imu_send_error = err;
+    }
 }
 
 static void on_data_received(
@@ -531,8 +607,10 @@ static void sync_response_task(void *arg)
                 offsetof(sync_response_packet_t, t2_us)
             );
 
+            tx_stat_record_sync_response(err);
+
             if (err == ESP_OK) {
-                ESP_LOGI(
+                ESP_LOGD(
                     TAG,
                     "SYNC_RESP,node=%u,seq=%" PRIu32
                     ",t1_us=%" PRId64
@@ -871,6 +949,72 @@ static esp_err_t fifo_read_word(
     return ESP_OK;
 }
 
+static void log_fifo_health(
+    const node_fifo_diagnostics_t *diagnostics,
+    int64_t window_us,
+    bool overflow_seen
+)
+{
+    ESP_LOGI(
+        TAG,
+        "NODE_HEALTH,node=%u,window_ms=%" PRId64
+        ",fifo_words=%" PRIu32 ",gyro=%" PRIu32
+        ",accel=%" PRIu32 ",timestamp=%" PRIu32
+        ",unknown_tags=%" PRIu32 ",last_unknown_tag=0x%02X"
+        ",fifo_level_high_water=%u,overflow_seen=%u"
+        ",overflow_status_reads=%" PRIu32
+        ",fifo_status_errors=%" PRIu32
+        ",fifo_data_errors=%" PRIu32
+        ",anchor_read_errors=%" PRIu32
+        ",imu_packets=%" PRIu32 ",imu_send_failures=%" PRIu32
+        ",last_status_error=%s,last_data_error=%s"
+        ",last_anchor_error=%s,last_imu_send_error=%s",
+        (unsigned)NODE_ID,
+        window_us / 1000,
+        diagnostics->fifo_words,
+        diagnostics->gyro_samples,
+        diagnostics->accel_samples,
+        diagnostics->timestamp_samples,
+        diagnostics->unknown_tags,
+        (unsigned)diagnostics->last_unknown_tag,
+        (unsigned)diagnostics->fifo_level_high_water,
+        overflow_seen ? 1U : 0U,
+        diagnostics->overflow_observations,
+        diagnostics->fifo_status_errors,
+        diagnostics->fifo_data_errors,
+        diagnostics->timestamp_anchor_errors,
+        diagnostics->imu_packets_sent,
+        diagnostics->imu_packet_send_failures,
+        esp_err_to_name(diagnostics->last_fifo_status_error),
+        esp_err_to_name(diagnostics->last_fifo_data_error),
+        esp_err_to_name(diagnostics->last_timestamp_anchor_error),
+        esp_err_to_name(diagnostics->last_imu_send_error)
+    );
+}
+
+static int64_t report_fifo_health_if_due(
+    node_fifo_diagnostics_t *diagnostics,
+    bool *overflow_seen,
+    int64_t last_report_us,
+    int64_t now_us
+)
+{
+    if (now_us - last_report_us < HEALTH_REPORT_INTERVAL_US) {
+        return last_report_us;
+    }
+
+    log_fifo_health(
+        diagnostics,
+        now_us - last_report_us,
+        *overflow_seen
+    );
+    print_tx_summary();
+
+    *diagnostics = (node_fifo_diagnostics_t){0};
+    *overflow_seen = false;
+    return now_us;
+}
+
 /* =========================
  * FIFO polling task
  * ========================= */
@@ -879,17 +1023,9 @@ static void fifo_poll_task(void *arg)
 {
     (void)arg;
 
-    uint32_t gyro_count = 0;
-    uint32_t accel_count = 0;
-    uint32_t timestamp_count = 0;
-    uint32_t unknown_count = 0;
-    uint32_t total_words = 0;
-    uint32_t imu_packets_sent = 0;
-    uint32_t imu_send_failures = 0;
-
+    node_fifo_diagnostics_t diagnostics = {0};
     bool overflow_seen = false;
-    uint32_t print_examples = 0;
-
+    uint32_t raw_examples_logged = 0;
     int64_t last_report_us = esp_timer_get_time();
 
     while (true) {
@@ -902,18 +1038,26 @@ static void fifo_poll_task(void *arg)
         );
 
         if (err != ESP_OK) {
-            ESP_LOGE(
-                TAG,
-                "FIFO status read failed: %s",
-                esp_err_to_name(err)
-            );
+            diagnostics.fifo_status_errors++;
+            diagnostics.last_fifo_status_error = err;
 
+            last_report_us = report_fifo_health_if_due(
+                &diagnostics,
+                &overflow_seen,
+                last_report_us,
+                esp_timer_get_time()
+            );
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
 
+        if (fifo_level > diagnostics.fifo_level_high_water) {
+            diagnostics.fifo_level_high_water = fifo_level;
+        }
+
         if (overflow) {
             overflow_seen = true;
+            diagnostics.overflow_observations++;
         }
 
         imu_data_packet_t tx_packet = {0};
@@ -935,29 +1079,16 @@ static void fifo_poll_task(void *arg)
             );
 
             if (err != ESP_OK) {
-                ESP_LOGE(
-                    TAG,
-                    "FIFO data read failed: %s",
-                    esp_err_to_name(err)
-                );
-
+                diagnostics.fifo_data_errors++;
+                diagnostics.last_fifo_data_error = err;
                 break;
             }
 
-            total_words++;
+            diagnostics.fifo_words++;
 
             if (tx_packet_active &&
                 tx_packet.word_count >= MAX_FIFO_EVENTS) {
-                esp_err_t send_err = send_imu_data_packet(
-                    &tx_packet
-                );
-
-                if (send_err == ESP_OK) {
-                    imu_packets_sent++;
-                } else {
-                    imu_send_failures++;
-                }
-
+                send_fifo_packet(&tx_packet, &diagnostics);
                 tx_packet_active = false;
             }
 
@@ -982,103 +1113,66 @@ static void fifo_poll_task(void *arg)
             tx_packet.word_count++;
 
             if (tag == FIFO_TAG_GYRO) {
-                gyro_count++;
+                diagnostics.gyro_samples++;
 
-                if (print_examples < 6) {
+                if (raw_examples_logged < 6) {
                     ESP_LOGI(
                         TAG,
-                        "FIFO GYRO raw=(%" PRId16
-                        ",%" PRId16
-                        ",%" PRId16 ")",
+                        "IMU_RAW,node=%u,kind=gyro,x=%" PRId16
+                        ",y=%" PRId16 ",z=%" PRId16,
+                        (unsigned)NODE_ID,
                         x,
                         y,
                         z
                     );
 
-                    print_examples++;
+                    raw_examples_logged++;
                 }
             } else if (tag == FIFO_TAG_ACCEL) {
-                accel_count++;
+                diagnostics.accel_samples++;
 
-                if (print_examples < 12) {
+                if (raw_examples_logged < 12) {
                     ESP_LOGI(
                         TAG,
-                        "FIFO ACCEL raw=(%" PRId16
-                        ",%" PRId16
-                        ",%" PRId16 ")",
+                        "IMU_RAW,node=%u,kind=accel,x=%" PRId16
+                        ",y=%" PRId16 ",z=%" PRId16,
+                        (unsigned)NODE_ID,
                         x,
                         y,
                         z
                     );
 
-                    print_examples++;
+                    raw_examples_logged++;
                 }
             } else if (tag == FIFO_TAG_TIMESTAMP) {
-                timestamp_count++;
+                diagnostics.timestamp_samples++;
 
-                if (print_examples < 18) {
+                if (raw_examples_logged < 18) {
                     ESP_LOGI(
                         TAG,
-                        "FIFO TIMESTAMP ticks=%" PRIu32,
+                        "IMU_RAW,node=%u,kind=timestamp,ticks=%" PRIu32,
+                        (unsigned)NODE_ID,
                         timestamp_ticks
                     );
 
-                    print_examples++;
+                    raw_examples_logged++;
                 }
             } else {
-                unknown_count++;
+                diagnostics.unknown_tags++;
+                diagnostics.last_unknown_tag = tag;
             }
         }
 
         if (tx_packet_active && tx_packet.word_count > 0) {
-            esp_err_t send_err = send_imu_data_packet(
-                &tx_packet
-            );
-
-            if (send_err == ESP_OK) {
-                imu_packets_sent++;
-            } else {
-                imu_send_failures++;
-            }
+            send_fifo_packet(&tx_packet, &diagnostics);
         }
 
-        int64_t now_us = esp_timer_get_time();
-
-        if ((now_us - last_report_us) >= 1000000) {
-            ESP_LOGI(
-                TAG,
-                "FIFO_SUMMARY words=%" PRIu32
-                " gyro=%" PRIu32
-                " accel=%" PRIu32
-                " timestamp=%" PRIu32
-                " unknown=%" PRIu32
-                " overflow=%d"
-                " imu_packets=%" PRIu32
-                " imu_send_fail=%" PRIu32
-                " host_us=%" PRId64,
-                total_words,
-                gyro_count,
-                accel_count,
-                timestamp_count,
-                unknown_count,
-                overflow_seen ? 1 : 0,
-                imu_packets_sent,
-                imu_send_failures,
-                now_us
-            );
-
-            print_tx_summary();
-
-            total_words = 0;
-            gyro_count = 0;
-            accel_count = 0;
-            timestamp_count = 0;
-            unknown_count = 0;
-            imu_packets_sent = 0;
-            imu_send_failures = 0;
-            overflow_seen = false;
-            last_report_us = now_us;
-        }
+        last_report_us = report_fifo_health_if_due(
+            &diagnostics,
+            &overflow_seen,
+            last_report_us,
+            esp_timer_get_time()
+        );
 
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -1092,8 +1186,14 @@ void app_main(void)
 {
     ESP_LOGI(
         TAG,
-        "Node started,build=TXWAIT_V1,node=%u",
-        (unsigned)NODE_ID
+        "NODE_START,build=TXWAIT_V1,node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
+        ",scl_gpio=%d,imu_addr=0x%02X,fifo_odr_hz=120",
+        (unsigned)NODE_ID,
+        (unsigned)ESPNOW_CHANNEL,
+        (int)I2C_PORT,
+        (int)I2C_SDA_GPIO,
+        (int)I2C_SCL_GPIO,
+        (unsigned)IMU_I2C_ADDR
     );
 
     init_wifi();
@@ -1146,14 +1246,17 @@ void app_main(void)
         esp_now_register_recv_cb(on_data_received)
     );
 
-    xTaskCreate(
+    if (xTaskCreate(
         sync_response_task,
         "sync_response",
         3072,
         NULL,
         6,
         NULL
-    );
+    ) != pdPASS) {
+        ESP_LOGE(TAG, "SYNC response task creation failed");
+        return;
+    }
 
     esp_err_t err = i2c_init();
 
@@ -1170,30 +1273,25 @@ void app_main(void)
     vTaskDelay(pdMS_TO_TICKS(100));
 
     esp_err_t probe_6a = i2c_master_probe(
-    bus_handle,
-    0x6A,
-    100
-);
+        bus_handle,
+        0x6A,
+        100
+    );
 
-esp_err_t probe_6b = i2c_master_probe(
-    bus_handle,
-    0x6B,
-    100
-);
+    esp_err_t probe_6b = i2c_master_probe(
+        bus_handle,
+        0x6B,
+        100
+    );
 
-ESP_LOGI(
-    TAG,
-    "I2C_PROBE,addr=0x6A,result=%s",
-    esp_err_to_name(probe_6a)
-);
+    ESP_LOGI(
+        TAG,
+        "I2C_PROBE,probe_6a=%s,probe_6b=%s",
+        esp_err_to_name(probe_6a),
+        esp_err_to_name(probe_6b)
+    );
 
-ESP_LOGI(
-    TAG,
-    "I2C_PROBE,addr=0x6B,result=%s",
-    esp_err_to_name(probe_6b)
-);
-
-err = check_device();
+    err = check_device();
 
     if (err != ESP_OK) {
         ESP_LOGE(
@@ -1217,14 +1315,17 @@ err = check_device();
         return;
     }
 
-    xTaskCreate(
+    if (xTaskCreate(
         fifo_poll_task,
         "fifo_poll",
         4096,
         NULL,
         5,
         NULL
-    );
+    ) != pdPASS) {
+        ESP_LOGE(TAG, "FIFO polling task creation failed");
+        return;
+    }
 
     uint32_t sequence = 0;
 
@@ -1242,22 +1343,7 @@ err = check_device();
             offsetof(heartbeat_packet_t, tx_time_us)
         );
 
-        if (send_err == ESP_OK) {
-            ESP_LOGI(
-                TAG,
-                "TX,node=%u,seq=%" PRIu32
-                ",tx_us=%" PRId64,
-                packet.node_id,
-                packet.sequence,
-                packet.tx_time_us
-            );
-        } else {
-            ESP_LOGE(
-                TAG,
-                "ESP-NOW send failed: %s",
-                esp_err_to_name(send_err)
-            );
-        }
+        tx_stat_record_heartbeat(send_err);
 
         vTaskDelay(pdMS_TO_TICKS(100));
     }

@@ -24,7 +24,13 @@ IMU만 단독으로 확인할 때는 아래 역할로 빌드하고 시리얼 모
 
 imu_test는 1초마다 가속도계와 자이로스코프 샘플 수/Hz, 마지막 raw 값, FIFO overflow와 I2C 읽기 오류 수를 출력합니다. 센서의 각 ODR은 약 120 Hz로 설정되어 있습니다.
 
-역할을 바꾼 뒤에는 idf.py flash monitor로 플래시하고 로그를 확인할 수 있습니다. 게이트웨이의 CSV 출력은 UART_NUM_0 콘솔을 사용합니다.
+역할을 바꾼 뒤에는 idf.py flash monitor로 플래시하고 로그를 확인할 수 있습니다. 기본 콘솔은 ESP32-C3의 USB Serial/JTAG이며, 로그·CSV·PC_SYNC 입력이 같은 콘솔을 사용합니다. USB 콘솔은 UART baud 설정을 사용하지 않습니다.
+
+USB-C가 USB-to-UART 브리지로 연결된 보드라면 UART0 대체 설정을 사용할 수 있습니다. 이 프로필은 UART0 baud를 921600으로 설정합니다. 기존 `sdkconfig`와 분리된 설정으로 빌드하려면 다음과 같이 실행합니다.
+
+    idf.py -B build-uart0 -D SDKCONFIG=build-uart0/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults.uart0 -D ESPNOW_ROLE=gateway build
+
+UART 콘솔에서는 PC 시리얼 모니터 baud도 921600으로 맞춰야 합니다. `sdkconfig.defaults`는 새 설정을 만들 때 기본값으로 적용되며, 이미 존재하는 `sdkconfig`의 값을 덮어쓰지 않습니다.
 
 ## 기본 하드웨어 설정
 
