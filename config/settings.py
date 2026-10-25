@@ -24,7 +24,8 @@ DEFAULT_CONFIG = {
               "marker_size": 24.5, "dictionary": "DICT_5X5_100"},
     "board_output_directory": "../camera/calibration/boards",
     "calibration": {"directory": "../outputs/collection_calibration", "min_views": 15,
-                    "max_rms_px": 2.0},
+                    "max_rms_px": 2.0, "capture_interval_seconds": 4.0,
+                    "stable_seconds": 1.0, "stability_pixels": 10.0},
     "output_directory": "../data/sessions",
 }
 
@@ -88,6 +89,10 @@ def load_config(path: Path) -> dict:
     if positive(data["calibration"]["min_views"], "calibration.min_views", integer=True) < 3:
         raise ValueError("최소 3쌍 이상의 보정 이미지가 필요합니다.")
     positive(data["calibration"]["max_rms_px"], "calibration.max_rms_px")
+    for name in ("capture_interval_seconds", "stable_seconds", "stability_pixels"):
+        # Older configuration files use the current capture defaults.
+        value = data["calibration"].setdefault(name, DEFAULT_CONFIG["calibration"][name])
+        positive(value, f"calibration.{name}")
     for value in (data["calibration"]["directory"], data["output_directory"], data["board_output_directory"]):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("저장 경로는 빈 문자열일 수 없습니다.")

@@ -56,11 +56,15 @@ def calibrate(config: dict, config_path: Path, images: Path | None = None) -> Pa
     source = images.resolve() if images else run / "images"
     a, b = source / "camera_a", source / "camera_b"
     if images is None:
+        capture_settings = config["calibration"]
         print("두 카메라에서 보드가 보이도록 위치·거리·기울기를 바꾸세요.")
         print("양쪽 코너가 안정되면 자동 저장합니다. 충분히 촬영한 뒤 Q/ESC로 보정을 시작합니다.")
         invoke(["capture-pair", *board, "--camera-a", str(camera["a"]), "--camera-b", str(camera["b"]),
                 "--backend", camera["backend"], "--width", str(camera["width"]),
-                "--height", str(camera["height"]), "--output-a", str(a), "--output-b", str(b)])
+                "--height", str(camera["height"]), "--output-a", str(a), "--output-b", str(b),
+                "--interval", str(capture_settings["capture_interval_seconds"]),
+                "--stable-seconds", str(capture_settings["stable_seconds"]),
+                "--stability-pixels", str(capture_settings["stability_pixels"])])
     for name, folder in (("a", a), ("b", b)):
         invoke(["calibrate", *board, "--input-dir", str(folder), "--output", str(run / f"camera_{name}.npz"),
                 "--corners-dir", str(run / f"corners_{name}"), "--min-views", str(config["calibration"]["min_views"])])

@@ -2,6 +2,7 @@
 
 import importlib.util
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -10,6 +11,27 @@ import numpy as np
 @unittest.skipUnless(importlib.util.find_spec("ultralytics") and importlib.util.find_spec("torch"),
                      "Optional YOLO dependencies are not installed")
 class StereoGeometryTests(unittest.TestCase):
+    def test_panel_keeps_head_above_pelvis_and_feet_below(self):
+        from camera.stereo_pose import render_smpl_panel
+
+        # Camera +Y points down: a standing person's head has a smaller Y.
+        body = {
+            "head": {"xyz_mm": [0., -600., 2000.]},
+            "pelvis": {"xyz_mm": [0., 0., 2000.]},
+            "left_ankle": {"xyz_mm": [0., 700., 2000.]},
+            "left_wrist": {"xyz_mm": [-300., 0., 2000.]},
+            "right_wrist": {"xyz_mm": [300., 0., 2000.]},
+        }
+        with patch("camera.stereo_pose.cv2.circle", wraps=cv2.circle) as draw_joint:
+            panel = render_smpl_panel(body, 420, 700, 5, 0.5)
+        locations = {name: call.args[1]
+                     for name, call in zip(body, draw_joint.call_args_list)}
+        self.assertEqual(len(draw_joint.call_args_list), len(body))
+        self.assertLess(locations["head"][1], locations["pelvis"][1])
+        self.assertLess(locations["pelvis"][1], locations["left_ankle"][1])
+        self.assertLess(locations["left_wrist"][0], locations["right_wrist"][0])
+        self.assertEqual(panel.shape, (700, 420, 3))
+
     def test_metric_reconstruction_and_confidence_mask(self):
         from camera.pose_estimation import COCO_KEYPOINT_NAMES
         from camera.stereo_pose import StereoCalibration, triangulate_keypoints

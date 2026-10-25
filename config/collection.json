@@ -54,7 +54,10 @@
   "calibration": {
     "directory": "../outputs/collection_calibration",
     "min_views": 15,
-    "max_rms_px": 2.0
+    "max_rms_px": 2.0,
+    "capture_interval_seconds": 4.0,
+    "stable_seconds": 1.0,
+    "stability_pixels": 10.0
   },
   "board_output_directory": "../camera/calibration/boards",
   "output_directory": "../data/sessions"
