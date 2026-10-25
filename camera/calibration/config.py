@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
+
+
+DEFAULT_BOARD_OUTPUT_DIR = Path(__file__).resolve().parent / "boards"
 
 
 PROJECT_NAME = "capstone_camera_calibration"

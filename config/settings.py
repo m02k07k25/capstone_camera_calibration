@@ -22,7 +22,7 @@ DEFAULT_CONFIG = {
     "nodes": {str(i): {"mount": None} for i in range(1, 9)},
     "board": {"cols": 7, "rows": 5, "square_size": 35.0,
               "marker_size": 24.5, "dictionary": "DICT_5X5_100"},
-    "board_output_directory": "../boards/charuco",
+    "board_output_directory": "../camera/calibration/boards",
     "calibration": {"directory": "../outputs/collection_calibration", "min_views": 15,
                     "max_rms_px": 2.0},
     "output_directory": "../data/sessions",

@@ -10,6 +10,7 @@ from .capture import run_capture, run_capture_pair, run_scan
 from .charuco import add_charuco_arguments, run_generate_board
 from .config import (
     BACKEND_CHOICES,
+    DEFAULT_BOARD_OUTPUT_DIR,
     DEFAULT_CAPTURE_HEIGHT,
     DEFAULT_CAPTURE_INTERVAL,
     DEFAULT_CAPTURE_WIDTH,
@@ -53,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     generate_board.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("data/charuco_board_a4"),
+        default=DEFAULT_BOARD_OUTPUT_DIR,
     )
     generate_board.set_defaults(handler=run_generate_board)
 

@@ -18,6 +18,6 @@
 |---|---|
 | `calibration.directory` | `../outputs/collection_calibration` |
 | `output_directory` | `../data/sessions` |
-| `board_output_directory` | `../boards/charuco` |
+| `board_output_directory` | `../camera/calibration/boards` |
 
 기본값·검증 코드는 `settings.py`에 있습니다. 별도 설정이 필요할 때 `--config config/other.json`으로 지정할 수 있으며 `init --config config/other.json`으로 생성할 수 있습니다.

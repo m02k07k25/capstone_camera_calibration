@@ -1,6 +1,7 @@
 # 카메라 처리
 
 - `calibration/`: ChArUco 보드 생성·검출, 이미지 촬영, 내부/스테레오 보정
+- `calibration/boards/`: 인쇄용 ChArUco PNG와 실제 보드 규격
 - `pose_estimation.py`: YOLO 결과에서 COCO-17 2D 관절 추출
 - `stereo_pose.py`: 두 카메라 관측으로 3D 관절 복원
 

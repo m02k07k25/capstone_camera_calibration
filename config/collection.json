@@ -56,6 +56,6 @@
     "min_views": 15,
     "max_rms_px": 2.0
   },
-  "board_output_directory": "../boards/charuco",
+  "board_output_directory": "../camera/calibration/boards",
   "output_directory": "../data/sessions"
 }

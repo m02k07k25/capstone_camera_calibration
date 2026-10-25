@@ -12,7 +12,7 @@ config/collection.json          Git으로 공유하는 실제 수집 설정
 config/settings.py              설정 기본값·검증·경로 처리
 environment/                   의존성 목록과 설치 스크립트
 boards/esp32/                  ESP32 노드·게이트웨이 펌웨어와 ESP-IDF 설정
-boards/charuco/                인쇄용 ChArUco 보드와 보드 규격
+camera/calibration/boards/     인쇄용 ChArUco 보드와 보드 규격
 camera/calibration/            ChArUco 검출·카메라별/스테레오 보정
 camera/pose_estimation.py      2D 관절 검출
 camera/stereo_pose.py          스테레오 3D 복원
@@ -37,7 +37,7 @@ outputs/                      보정 결과·처리 결과
 
 실제 사용할 [config/collection.json](config/collection.json)을 Git에 포함합니다. 기본 카메라 0·1 및 제공된 보드를 사용할 때에는 `gateway.port`의 COM 번호를 바꾸면 됩니다. 별도 예제 파일을 복사하거나 `init`을 실행할 필요가 없습니다. `record --port COM8`로 이번 실행의 COM만 덮어쓸 수도 있습니다.
 
-상대 저장 경로는 **설정 파일이 있는 `config/` 폴더** 기준이므로 `../data/sessions`, `../outputs/collection_calibration`, `../boards/charuco`가 프로젝트의 해당 폴더를 가리킵니다. 기본 설정과 모델 경로는 메인 파일 위치로부터 찾으므로 다른 작업 폴더에서 메인을 실행해도 같습니다.
+상대 저장 경로는 **설정 파일이 있는 `config/` 폴더** 기준이므로 `../data/sessions`, `../outputs/collection_calibration`, `../camera/calibration/boards`가 프로젝트의 해당 폴더를 가리킵니다. 기본 설정과 모델 경로는 메인 파일 위치로부터 찾으므로 다른 작업 폴더에서 메인을 실행해도 같습니다.
 
 - `cameras.a`, `cameras.b`: 서로 다른 카메라 번호. 기본 0, 1. 순서를 바꾸면 다시 보정합니다.
 - `cameras.width/height/fps`: 기본 1920×1080, 30fps. 실제 해상도가 보정값과 다르면 수집을 거부합니다. FPS는 요청값이며 실제 프레임 시각은 CSV에 별도로 저장합니다.
@@ -56,7 +56,7 @@ outputs/                      보정 결과·처리 결과
 .\.venv\Scripts\python.exe collect_data.py board
 ```
 
-Git에 포함된 `boards/charuco/charuco_board_A4.png`(A4 전체 페이지, 300 DPI)를 A4 가로 **100%/실제 크기**로 인쇄합니다. 용지에 맞추기는 끄고, 상단 100mm 눈금과 칸 크기를 자로 확인합니다. 평평하고 단단한 판에 부착합니다. 보드 설정을 바꾸면 위 명령으로 이 파일과 `board.json`을 다시 생성합니다.
+Git에 포함된 `camera/calibration/boards/charuco_board_A4.png`(A4 전체 페이지, 300 DPI)를 A4 가로 **100%/실제 크기**로 인쇄합니다. 용지에 맞추기는 끄고, 상단 100mm 눈금과 칸 크기를 자로 확인합니다. 평평하고 단단한 판에 부착합니다. 보드 설정을 바꾸면 위 명령으로 이 파일과 `board.json`을 다시 생성합니다.
 
 OpenCV의 공식 설명: [ChArUco 검출](https://docs.opencv.org/4.11.0/df/d4a/tutorial_charuco_detection.html).
 
