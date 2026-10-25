@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "cameras": {
+    "a": 0,
+    "b": 1,
+    "backend": "dshow",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30.0,
+    "codec": "MJPG",
+    "queue_frames": 16
+  },
+  "gateway": {
+    "port": "COM7",
+    "baud": 921600,
+    "sync_interval_seconds": 1.0,
+    "max_sync_rtt_ms": 100.0,
+    "warmup_timeout_seconds": 60.0,
+    "stale_seconds": 3.0
+  },
+  "nodes": {
+    "1": {
+      "mount": null
+    },
+    "2": {
+      "mount": null
+    },
+    "3": {
+      "mount": null
+    },
+    "4": {
+      "mount": null
+    },
+    "5": {
+      "mount": null
+    },
+    "6": {
+      "mount": null
+    },
+    "7": {
+      "mount": null
+    },
+    "8": {
+      "mount": null
+    }
+  },
+  "board": {
+    "cols": 7,
+    "rows": 5,
+    "square_size": 35.0,
+    "marker_size": 24.5,
+    "dictionary": "DICT_5X5_100"
+  },
+  "calibration": {
+    "directory": "../outputs/collection_calibration",
+    "min_views": 15,
+    "max_rms_px": 2.0
+  },
+  "board_output_directory": "../boards/charuco",
+  "output_directory": "../data/sessions"
+}

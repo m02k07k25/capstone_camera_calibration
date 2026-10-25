@@ -1,65 +1,134 @@
-# ESP-NOW IMU 펌웨어
+# 카메라 2대 + IMU 8대 통합 데이터 수집
 
-이 저장소에는 ESP32-C3 기반 IMU 수집 펌웨어만 둡니다.
+`collect_data` 브랜치는 USB 카메라 2대와 USB로 연결한 ESP32 게이트웨이 1대에서 데이터를 받습니다. IMU 노드 8대는 ESP-NOW로 게이트웨이에 전송합니다. 카메라·IMU의 원본과 시간 동기화 기록을 같은 세션에 저장하고, 저장 영상은 YOLO 기반 스테레오 3D 복원에 사용할 수 있습니다.
 
-- main/espnow_node.c: I2C IMU FIFO를 읽어 ESP-NOW로 전송하는 노드 펌웨어
-- main/espnow_gateway.c: 노드 패킷 수신, 시간 동기화, UART CSV 출력 게이트웨이 펌웨어
-- main/node_test.c: IMU 없이 합성 샘플을 전송하는 노드 시험 펌웨어
-- main/imu_test.c: ESP-NOW 없이 IMU FIFO를 읽어 센서 샘플 수와 raw 값을 확인하는 테스트 펌웨어
+## 코드 구성과 출처
 
-## 빌드
+루트의 실행 코드는 `collect_data.py` 하나입니다. 설정·의존성·모델·펌웨어는 아래 폴더에서 관리합니다.
 
-ESP-IDF 환경을 활성화한 뒤 저장소 루트에서 실행합니다. 기본 역할은 node입니다.
+```text
+collect_data.py                 메인 실행 파일
+config/collection.json          Git으로 공유하는 실제 수집 설정
+config/settings.py              설정 기본값·검증·경로 처리
+environment/                   의존성 목록과 설치 스크립트
+boards/esp32/                  ESP32 노드·게이트웨이 펌웨어와 ESP-IDF 설정
+boards/charuco/                인쇄용 ChArUco 보드와 보드 규격
+camera/calibration/            ChArUco 검출·카메라별/스테레오 보정
+camera/pose_estimation.py      2D 관절 검출
+camera/stereo_pose.py          스테레오 3D 복원
+models/runtime.py             모델 로딩·실행 장치 선택·추론
+models/weights/                로컬 모델 가중치
+collection/                   통합 수집·동기화·녹화 후 처리
+tests/                        가상 장치·보정·기하 검증
+data/                         수집 데이터
+outputs/                      보정 결과·처리 결과
+```
 
-    idf.py set-target esp32c3
-    idf.py -D ESPNOW_ROLE=node build
+펌웨어는 `hardware_mk`, YOLO·스테레오 코드는 `camera`, ChArUco 코드는 기존 `develop`에서 가져왔습니다. 펌웨어 빌드는 [boards/esp32/README.md](boards/esp32/README.md), 환경 설치는 [environment/README.md](environment/README.md)를 참고하세요.
 
-게이트웨이는 역할을 바꿔 빌드합니다.
+## 1. 환경과 장치 설정
 
-    idf.py -D ESPNOW_ROLE=gateway build
+기존 가상환경을 사용하거나 `python -m venv .venv`로 만듭니다. 수집만 할 때에는 PyTorch/YOLO가 필요하지 않습니다.
 
-노드 ID는 1~8로 지정합니다. 여러 노드를 사용할 때는 ID마다 따로 빌드하고 플래시합니다.
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r environment/requirements-collect.txt
+.\.venv\Scripts\python.exe collect_data.py ports
+```
 
-    idf.py -D ESPNOW_ROLE=node -D ESPNOW_NODE_ID=1 build
+실제 사용할 [config/collection.json](config/collection.json)을 Git에 포함합니다. 기본 카메라 0·1 및 제공된 보드를 사용할 때에는 `gateway.port`의 COM 번호를 바꾸면 됩니다. 별도 예제 파일을 복사하거나 `init`을 실행할 필요가 없습니다. `record --port COM8`로 이번 실행의 COM만 덮어쓸 수도 있습니다.
 
-IMU만 단독으로 확인할 때는 아래 역할로 빌드하고 시리얼 모니터를 엽니다.
+상대 저장 경로는 **설정 파일이 있는 `config/` 폴더** 기준이므로 `../data/sessions`, `../outputs/collection_calibration`, `../boards/charuco`가 프로젝트의 해당 폴더를 가리킵니다. 기본 설정과 모델 경로는 메인 파일 위치로부터 찾으므로 다른 작업 폴더에서 메인을 실행해도 같습니다.
 
-    idf.py -D ESPNOW_ROLE=imu_test build
-    idf.py flash monitor
+- `cameras.a`, `cameras.b`: 서로 다른 카메라 번호. 기본 0, 1. 순서를 바꾸면 다시 보정합니다.
+- `cameras.width/height/fps`: 기본 1920×1080, 30fps. 실제 해상도가 보정값과 다르면 수집을 거부합니다. FPS는 요청값이며 실제 프레임 시각은 CSV에 별도로 저장합니다.
+- `gateway.port`: 실제 COM 포트. `record --port COM8`로 실행 시에만 바꿀 수도 있습니다.
+- `gateway.baud`: 기본 921600. 네이티브 USB Serial/JTAG는 UART baud를 사용하지 않습니다. USB-to-UART 보드라면 펌웨어 baud와 일치해야 합니다. `hardware_hy`의 460800 설정을 그대로 쓰는 경우 이 값을 변경해야 합니다.
+- `nodes.1.mount` ~ `nodes.8.mount`: 실제 센서 부착 위치. 기본 `null`이며 부착 위치를 임의로 가정하지 않습니다. AI 모델 순서는 왼쪽 위팔/아래팔/손, 오른쪽 위팔/아래팔/손, 골반, 가슴입니다. 실제 ID와의 대응을 직접 기록하세요.
+- `board`: 실제 출력물의 **칸 수**, 칸 길이(mm), 마커 길이(mm), ArUco 사전. 기존 보드를 쓴다면 실측값과 사전을 일치시킵니다.
 
-imu_test는 1초마다 가속도계와 자이로스코프 샘플 수/Hz, 마지막 raw 값, FIFO overflow와 I2C 읽기 오류 수를 출력합니다. 센서의 각 ODR은 약 120 Hz로 설정되어 있습니다.
+`idf.py monitor` 등 같은 COM 포트를 사용하는 프로그램은 종료합니다. 노드 ID는 1~8로 서로 다르게 빌드하고, 재전송 기능을 쓰려면 노드와 게이트웨이 모두 이 브랜치의 펌웨어를 사용합니다.
 
-역할을 바꾼 뒤에는 idf.py flash monitor로 플래시하고 로그를 확인할 수 있습니다. 기본 콘솔은 ESP32-C3의 USB Serial/JTAG이며, 로그·CSV·PC_SYNC 입력이 같은 콘솔을 사용합니다. USB 콘솔은 UART baud 설정을 사용하지 않습니다.
+## 2. ChArUco 인쇄 보드 생성
 
-USB-C가 USB-to-UART 브리지로 연결된 보드라면 UART0 대체 설정을 사용할 수 있습니다. 이 프로필은 UART0 baud를 921600으로 설정합니다. 기존 `sdkconfig`와 분리된 설정으로 빌드하려면 다음과 같이 실행합니다.
+사용하는 것은 QR처럼 보이는 **ArUco 마커와 체커 패턴을 결합한 ChArUco**입니다. 기본은 7×5칸, 칸 35mm, 마커 24.5mm, `DICT_5X5_100`입니다.
 
-    idf.py -B build-uart0 -D SDKCONFIG=build-uart0/sdkconfig -D SDKCONFIG_DEFAULTS=sdkconfig.defaults.uart0 -D ESPNOW_ROLE=gateway build
+```powershell
+.\.venv\Scripts\python.exe collect_data.py board
+```
 
-UART 콘솔에서는 PC 시리얼 모니터 baud도 921600으로 맞춰야 합니다. `sdkconfig.defaults`는 새 설정을 만들 때 기본값으로 적용되며, 이미 존재하는 `sdkconfig`의 값을 덮어쓰지 않습니다.
+Git에 포함된 `boards/charuco/charuco_board_A4.svg`를 A4 가로 **100%/실제 크기**로 인쇄합니다. 용지에 맞추기는 끄고, 상단 100mm 눈금과 칸 크기를 자로 확인합니다. 평평하고 단단한 판에 부착합니다. 보드 설정을 바꾸면 위 명령으로 이 파일과 `board.json`을 다시 생성합니다.
 
-## 기본 하드웨어 설정
+OpenCV의 공식 설명: [ChArUco 검출](https://docs.opencv.org/4.11.0/df/d4a/tutorial_charuco_detection.html).
 
-- ESP-NOW 채널: 1
-- 노드 ID: 1~8 (`ESPNOW_NODE_ID` 빌드 옵션으로 지정)
-- IMU I2C: 포트 0, SDA GPIO 8, SCL GPIO 10, 주소 0x6B
+## 3. 촬영 전 카메라 보정
 
-노드를 여러 대 사용할 때는 각 노드의 ID가 겹치지 않게 펌웨어를 설정하세요.
+```powershell
+.\.venv\Scripts\python.exe collect_data.py calibrate
+```
 
-## 패킷 누락 복구
+한 명을 촬영할 실제 카메라 위치·초점·해상도를 먼저 정합니다. 두 카메라에서 같은 보드가 보이도록 위치, 거리, 기울기를 다양하게 바꿉니다. 양쪽의 공통 코너가 안정되면 자동 저장합니다. 각 자세에서 잠시 멈추고 **최소 15쌍, 가능하면 20~30쌍 이상**을 모은 뒤 `Q`/`ESC`를 누릅니다. 단순히 비슷한 자세를 반복한 이미지 수만 늘리지 마세요.
 
-게이트웨이는 노드별 데이터 패킷 순번에서 공백을 발견하면 해당 노드에 10바이트 재전송 요청을 ESP-NOW 브로드캐스트합니다. 노드는 최근 16개 데이터 패킷을 보관하고, 게이트웨이는 최대 8개 후속 패킷을 순서대로 보관합니다. 누락 구간은 약 20ms 간격으로 최대 3회 요청하며, 80ms 안에 복구되지 않으면 남은 누락을 기록하고 수신을 이어갑니다.
+코드는 각 카메라의 내부 파라미터·왜곡과 두 카메라 사이 R/T·rectification·projection을 계산합니다. 최소 이미지 수, 실제 해상도, RMS 기준(기본 2px)을 통과해야 `active.json`을 갱신합니다. 이전 촬영 이미지를 덮어쓰지 않으며, 실패하면 이전 활성 보정은 보존됩니다. 새 보정 결과와 기존 활성 보정의 경로를 확인하세요.
 
-이는 제한된 시간과 버퍼 안에서 동작하는 복구 기능입니다. 노드 캐시가 덮어써졌거나 요청·응답이 모두 유실되면 누락 데이터는 복원되지 않습니다. 기능을 사용하려면 게이트웨이와 노드 펌웨어를 모두 이 버전으로 업데이트해야 합니다.
+카메라 위치·초점·줌·순서를 바꾸면 다시 보정합니다. 프로그램은 인덱스/해상도/설정 변경은 검사하지만, 카메라를 물리적으로 움직였는지 또는 USB 재연결로 장치 순서가 바뀌었는지는 감지할 수 없습니다. 서로 다른 해상도나 오래된 체커보드 보정 파일을 자동 재사용하지 않습니다.
 
-## IMU 없이 노드 동기화 시험
+이미 촬영한 ChArUco 이미지로 재계산할 수도 있습니다. 지정 폴더 아래에 같은 이름의 이미지가 `camera_a/`, `camera_b/`에 있어야 합니다.
 
-`node_test` 역할은 IMU 센서 없이 120Hz 샘플을 만들어 게이트웨이와 같은 ESP-NOW 패킷 형식으로 전송합니다. 게이트웨이의 시간 동기화와 패킷 재전송 요청에 응답합니다. 샘플 5개를 한 데이터 패킷으로 묶으며, 게이트웨이의 센서 시계 보정 기준 때문에 유효한 센서 시각은 실행 후 약 15초가 지나야 확인할 수 있습니다.
+```powershell
+.\.venv\Scripts\python.exe collect_data.py calibrate --images data/my_charuco_pairs
+```
 
-각 테스트 보드의 노드 ID는 1~8 중 서로 다르게 지정하고, 보드마다 별도 빌드 디렉터리를 사용합니다.
+## 4. 카메라·보드 동시 수집
 
-    idf.py -B build-node-test-1 -D ESPNOW_ROLE=node_test -D ESPNOW_NODE_ID=1 build
-    idf.py -B build-node-test-1 flash monitor
+```powershell
+.\.venv\Scripts\python.exe collect_data.py record --duration 60 --subject-id P01 --action shoulder_flexion
+```
 
-다른 보드는 빌드 디렉터리와 `ESPNOW_NODE_ID`를 해당 ID로 바꿉니다. 실행 중 10초마다 `NODE_TEST_HEALTH` 요약이 출력됩니다. 게이트웨이의 `DATA` CSV에서 `sensor_gateway_us`가 `-1`이 아닌 값으로 바뀌는지 확인하면 센서 시계 보정까지 완료된 것입니다.
+이번 촬영에서 보정부터 이어서 하려면 `record --calibrate --duration 60`을 사용합니다.
 
-8개 노드를 켜면 게이트웨이가 초당 최대 960개의 DATA 행을 출력합니다. UART0 921600 설정에서는 CSV 출력이 병목이 될 수 있으므로 GATEWAY_HEALTH의 `data_print_drops_total`과 각 NODE_HEALTH의 samples를 함께 확인하세요.
+8개 노드에서 유효한 센서 시각을 받고 PC↔게이트웨이 동기화 응답을 3번 이상 받은 뒤 녹화를 자동 시작합니다. `--duration`은 **준비 완료 이후**의 길이입니다. 펌웨어 센서 시계 보정에 최소 약 15초가 걸리며 기본 준비 제한 시간은 60초입니다. `--duration`을 생략하면 `Q`/`ESC` 또는 `Ctrl+C`까지 수집합니다. `--no-preview`로 화면 표시를 끌 수 있습니다.
+
+카메라별 획득 스레드·영상 저장 스레드와 시리얼 스레드가 독립적으로 실행됩니다. 수집 중에는 YOLO를 실행하지 않습니다. 영상 저장 큐 초과, 카메라/시리얼 오류, IMU 연결·동기화 유실은 오류로 기록하고 수집을 중단합니다. IMU 원본과 실패 원인은 남습니다. 자동 재연결로 서로 다른 장치 시계를 하나의 연속 기록에 섞지 않습니다.
+
+```text
+data/sessions/session_<UTC 시각>/
+  session.json                설정, 사람/동작, 시작·종료 시각, 코드 해시, 통계/오류
+  camera_a.avi                카메라 A 원본 해상도 MJPG 영상
+  camera_b.avi                카메라 B 원본 해상도 MJPG 영상
+  camera_a_frames.csv         영상 프레임 인덱스, grab 전후·retrieve 완료 시각
+  camera_b_frames.csv
+  imu_raw.csv                 노드별 raw 가속도·자이로, 센서/보드/호스트 시각
+  clock_sync.csv              PC_SYNC 왕복 시각과 채택/거부 여부·시계 모델
+  gateway_raw.log             수신한 시리얼 바이트 그대로
+  gateway_health.jsonl        펌웨어 GATEWAY_HEALTH/NODE_HEALTH 구조화 기록
+  calibration/                이번 세션에서 사용한 보정 파일과 해시
+```
+
+MJPG AVI는 손실 압축입니다. 프레임별 CSV의 `video_frame_index`가 해당 영상의 0부터 시작하는 인덱스입니다. AVI 재생 FPS나 프레임 번호로 촬영 시각을 역산하지 마세요. 호스트가 관측한 프레임만 셀 수 있으며 카메라 내부·USB 단계에서 이미 유실된 노출을 모두 검출할 수는 없습니다. 두 1080p 영상과 IMU를 함께 기록할 디스크 여유 공간/처리량을 확인하세요.
+
+`imu_raw.csv`는 `warmup`, `record`, `drain` 구간을 보존합니다. 종료 시 지연 도착하는 IMU를 위해 약 0.3초 더 읽습니다. 분석 구간은 `session.json`의 시작/종료 시각으로 정합니다. `sensor_gateway_us=-1` 또는 PC 시계 모델이 준비되지 않은 샘플은 `sample_time_valid=0`이며 추정 시각을 채우지 않습니다. 한 데이터 패킷에 샘플이 여러 개 있으므로 `packet_seq`만으로 샘플 중복 제거를 하면 안 됩니다.
+
+시계 모델은 PC 요청 전송·응답 수신 시각과 보드 요청 수신·응답 전송 시각으로 왕복 지연을 계산하고, 낮은 지연의 관측을 이용합니다. 충분한 시간 구간이 모이면 시계 속도 차이도 추정합니다. `sample_host_estimate_ns`는 재현 가능한 **온라인 추정값**입니다. 모든 원래 시각을 보존하므로 후처리에서 재계산할 수 있습니다. 이 값은 통신 지연 대칭을 가정하며 카메라의 실제 노출 시각이나 하드웨어 동기화를 보장하지 않습니다.
+
+`session.json`의 `quality_flags`, 노드별 gap과 `gateway_health.jsonl`의 FIFO/큐 누락을 함께 검사합니다. 알려진 누락이 있으면 상태는 `complete_with_gaps`입니다. 펌웨어 진단은 10초 구간 단위여서 녹화 시작과 겹치는 구간의 문제도 표시될 수 있습니다. 상태가 `complete`여도 실제 장치의 모든 노출·샘플 보존을 입증한 것은 아닙니다.
+
+## 5. 저장한 영상에서 YOLO 3D 복원
+
+YOLO가 필요한 경우 추가 의존성을 설치합니다. 기존 CUDA용 PyTorch 환경이 있다면 그대로 사용합니다. 모델 가중치는 `models/weights/yolo26n-pose.pt`에 있어야 합니다. 모델 코드는 Git으로 공유하고 가중치는 로컬에 보관합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r environment/requirements.txt
+.\.venv\Scripts\python.exe collect_data.py process --session data/sessions/SESSION_NAME --device auto
+```
+
+두 영상의 `grab_end_ns`를 기준으로 기본 20ms 이내의 가까운 프레임을 순서대로 한 번씩 대응시킨 뒤, 기존 `camera` 브랜치의 YOLO 검출·삼각측량을 실행합니다. 시차가 큰 프레임은 대응시키지 않습니다. 실제 노출 시차를 교정한 것은 아닙니다. 결과는 `derived/pose_<시각>/poses.jsonl`에 2D 관절·confidence, 유효성 mask를 포함한 COCO-17 3D(mm), 사용 프레임·시각으로 저장됩니다. `--limit 100`으로 일부만 처리할 수 있습니다.
+
+새 수집 후처리는 관측 COCO-17을 저장합니다. 기존 `python -m camera.stereo_pose live`의 Body24는 관절 이름/표시용 근사이며 실제 SMPL 피팅이 아닙니다. 또한 `data-ai` 모델의 50Hz 가속도·각속도·방향 입력으로 연결하려면 raw 단위 변환, 바이어스/부착 축 보정, 방향 추정과 재표본화가 별도로 필요합니다. 이 수집기는 raw 값을 보존하며 방향이나 물리 단위를 추측하지 않습니다.
+
+## 검증
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+합성 ChArUco 영상으로 내부·스테레오 보정/해시 검증을 확인하고, 가상 카메라·8개 시리얼 노드로 실제 AVI/CSV 저장, 시각 대응, 노드 누락 시 시작 거부, 저장 과부하 처리를 검사합니다. 실제 장치 2대·IMU 8대의 처리량과 노출 시차는 현장에서 별도로 확인해야 합니다.

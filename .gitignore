@@ -14,7 +14,8 @@ Thumbs.db
 # Python environments and generated data
 __pycache__/
 .venv/
-models/
+models/weights/
+models/legacy/
 outputs/
 capstone_imu/
 synthetic_rehab_motions/
