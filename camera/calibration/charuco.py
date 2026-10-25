@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import base64
 from pathlib import Path
 
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from .config import (
     ARUCO_DICTIONARIES,
@@ -248,40 +248,39 @@ def run_generate_board(args: argparse.Namespace) -> int:
             "cols/rows 또는 square-size를 줄이세요."
         )
 
-    encoded_ok, encoded_png = cv2.imencode(".png", board_image)
-    if not encoded_ok:
-        raise RuntimeError("ChArUco 보드를 PNG로 만들지 못했습니다.")
-    image_data = base64.b64encode(encoded_png.tobytes()).decode("ascii")
-
     left = (page_width_mm - board_width_mm) / 2.0
     top = (page_height_mm - board_height_mm) / 2.0
     ruler_y = 7.0
+    dpi = 300
 
-    svg = f'''<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-     width="297mm" height="210mm" viewBox="0 0 297 210">
-  <rect width="297" height="210" fill="white"/>
-  <image x="{left:.3f}" y="{top:.3f}" width="{board_width_mm:.3f}"
-         height="{board_height_mm:.3f}" preserveAspectRatio="none"
-         xlink:href="data:image/png;base64,{image_data}"/>
-  <g fill="black" stroke="black" stroke-width="0.25">
-    <line x1="10" y1="{ruler_y:.3f}" x2="110" y2="{ruler_y:.3f}"/>
-    <line x1="10" y1="{ruler_y - 1.5:.3f}" x2="10" y2="{ruler_y + 1.5:.3f}"/>
-    <line x1="110" y1="{ruler_y - 1.5:.3f}" x2="110" y2="{ruler_y + 1.5:.3f}"/>
-  </g>
-  <text x="114" y="{ruler_y + 1.2:.3f}" font-family="Arial" font-size="3.2">
-    100 mm check (print at 100%)
-  </text>
-  <text x="{page_width_mm / 2:.3f}" y="206" text-anchor="middle"
-        font-family="Arial" font-size="3.6">
-    A4 landscape | ChArUco {args.cols} x {args.rows} | square {args.square_size:g} mm |
-    marker {args.marker_size:g} mm | {args.dictionary}
-  </text>
-</svg>
-'''
+    def px(mm):
+        return round(mm * dpi / 25.4)
+
+    # Preserve the whole physical A4 page, including margins and scale check.
+    page = Image.new("L", (px(page_width_mm), px(page_height_mm)), color=255)
+    pattern = Image.fromarray(board_image).resize(
+        (px(board_width_mm), px(board_height_mm)), Image.Resampling.NEAREST
+    )
+    page.paste(pattern, (px(left), px(top)))
+    draw = ImageDraw.Draw(page)
+    stroke = max(1, px(0.25))
+    draw.line((px(10), px(ruler_y), px(110), px(ruler_y)), fill=0, width=stroke)
+    for x in (10, 110):
+        draw.line((px(x), px(ruler_y - 1.5), px(x), px(ruler_y + 1.5)), fill=0, width=stroke)
+    font = ImageFont.load_default()
+    for font_name in ("arial.ttf", "DejaVuSans.ttf"):
+        try:
+            font = ImageFont.truetype(font_name, px(3.6))
+            break
+        except OSError:
+            continue
+    draw.text((px(114), px(ruler_y)), "100 mm check (print at 100%)", font=font, fill=0, anchor="lm")
+    caption = (f"A4 landscape | ChArUco {args.cols} x {args.rows} | square {args.square_size:g} mm | "
+               f"marker {args.marker_size:g} mm | {args.dictionary}")
+    draw.text((px(page_width_mm / 2), px(205)), caption, font=font, fill=0, anchor="mm")
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = args.output_dir / "charuco_board_A4.svg"
-    output_path.write_text(svg, encoding="utf-8")
+    output_path = args.output_dir / "charuco_board_A4.png"
+    page.save(output_path, dpi=(dpi, dpi), optimize=True)
 
     print(
         f"A4 한 장 ChArUco 보드 생성: {output_path} "

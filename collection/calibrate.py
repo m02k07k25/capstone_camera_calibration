@@ -36,7 +36,7 @@ def make_board(config: dict, config_path: Path) -> Path:
     if main(["generate-board", *board_arguments(config), "--output-dir", str(root)]):
         raise RuntimeError("ChArUco 보드를 생성하지 못했습니다.")
     write_json(root / "board.json", config["board"])
-    return root / "charuco_board_A4.svg"
+    return root / "charuco_board_A4.png"
 
 
 def calibrate(config: dict, config_path: Path, images: Path | None = None) -> Path:

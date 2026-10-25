@@ -56,7 +56,7 @@ outputs/                      보정 결과·처리 결과
 .\.venv\Scripts\python.exe collect_data.py board
 ```
 
-Git에 포함된 `boards/charuco/charuco_board_A4.svg`를 A4 가로 **100%/실제 크기**로 인쇄합니다. 용지에 맞추기는 끄고, 상단 100mm 눈금과 칸 크기를 자로 확인합니다. 평평하고 단단한 판에 부착합니다. 보드 설정을 바꾸면 위 명령으로 이 파일과 `board.json`을 다시 생성합니다.
+Git에 포함된 `boards/charuco/charuco_board_A4.png`(A4 전체 페이지, 300 DPI)를 A4 가로 **100%/실제 크기**로 인쇄합니다. 용지에 맞추기는 끄고, 상단 100mm 눈금과 칸 크기를 자로 확인합니다. 평평하고 단단한 판에 부착합니다. 보드 설정을 바꾸면 위 명령으로 이 파일과 `board.json`을 다시 생성합니다.
 
 OpenCV의 공식 설명: [ChArUco 검출](https://docs.opencv.org/4.11.0/df/d4a/tutorial_charuco_detection.html).
 
