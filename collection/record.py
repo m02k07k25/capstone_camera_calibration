@@ -45,9 +45,11 @@ class CameraRecorder:
     def open(self):
         self.capture, backend = open_camera(self.config[self.name], self.config["backend"])
         try:
-            self.capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             size = configure_capture(self.capture, self.config["width"], self.config["height"])
             self.capture.set(cv2.CAP_PROP_FPS, self.config["fps"])
+            # DirectShow can reset the media subtype while setting size/FPS.
+            # Negotiate compressed USB transport after those properties.
+            self.capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             if size != (self.config["width"], self.config["height"]):
                 raise ValueError(f"카메라 {self.name} 실제 해상도 {size}가 보정 해상도와 다릅니다.")
             self.writer = cv2.VideoWriter(str(self.session / f"camera_{self.name}.avi"),
@@ -56,7 +58,8 @@ class CameraRecorder:
             if not self.writer.isOpened():
                 raise RuntimeError(f"카메라 {self.name} 영상 writer를 열지 못했습니다.")
             self.stats.update(backend=backend, reported_fps=self.capture.get(cv2.CAP_PROP_FPS),
-                              resolution=list(size), codec=self.config["codec"])
+                              resolution=list(size), codec=self.config["codec"],
+                              capture_fourcc=int(self.capture.get(cv2.CAP_PROP_FOURCC)))
         except BaseException:
             self.close()
             raise
