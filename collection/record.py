@@ -45,11 +45,7 @@ class CameraRecorder:
     def open(self):
         self.capture, backend = open_camera(self.config[self.name], self.config["backend"])
         try:
-            size = configure_capture(self.capture, self.config["width"], self.config["height"])
-            self.capture.set(cv2.CAP_PROP_FPS, self.config["fps"])
-            # DirectShow can reset the media subtype while setting size/FPS.
-            # Negotiate compressed USB transport after those properties.
-            self.capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            size = configure_capture(self.capture, self.config["width"], self.config["height"], self.config["fps"])
             if size != (self.config["width"], self.config["height"]):
                 raise ValueError(f"카메라 {self.name} 실제 해상도 {size}가 보정 해상도와 다릅니다.")
             self.writer = cv2.VideoWriter(str(self.session / f"camera_{self.name}.avi"),
@@ -364,7 +360,8 @@ def verify_video(path, expected_frames):
         capture.release()
 
 
-def record(config, config_path, duration=None, preview=True, subject_id=None, action=None):
+def record(config, config_path, duration=None, preview=True, subject_id=None, action=None,
+           *, stop_event=None, on_progress=None):
     manifest, paths = validate_calibration(config, config_path)
     # Missing dependencies fail before opening devices or creating a session.
     try:
@@ -391,13 +388,18 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
     stop_reason = "error"
     messages = []
     try:
+        if on_progress is not None:
+            on_progress({"phase": "opening", "session": str(session)})
         for camera in cameras:
             camera.open()
         for camera in cameras:
             camera.start()
         gateway.start()
-        next_status = 0
+        next_status = next_progress = 0
         while not stopping.is_set():
+            if stop_event is not None and stop_event.is_set():
+                stop_reason, finished = "user", started
+                break
             now = time.monotonic_ns()
             snapshot = gateway.snapshot()
             nodes = ready_nodes(snapshot, now, config["gateway"]["stale_seconds"])
@@ -424,6 +426,14 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
                 counts = ", ".join(f"{i}:{v['record_samples']}" for i, v in snapshot["nodes"].items())
                 print(f"{'REC' if started else '준비'} | 동기화 {len(nodes)}/8 | IMU {counts}", flush=True)
                 next_status = now + 1_000_000_000
+            if on_progress is not None and now >= next_progress:
+                camera_snapshots = [c.snapshot() for c in cameras]
+                on_progress({"phase": "recording" if started else "warmup", "session": str(session),
+                             "elapsed": max(0, (now - metadata["start_monotonic_ns"]) / 1e9) if started else 0,
+                             "warmup_elapsed": time.monotonic() - began, "ready_nodes": nodes,
+                             "gateway": snapshot, "frames": [s[1] for s in camera_snapshots],
+                             "cameras": {c.name: s[0] for c, s in zip(cameras, camera_snapshots)}})
+                next_progress = now + 250_000_000
             if preview:
                 frames = [c.snapshot()[1] for c in cameras]
                 if all(f is not None for f in frames):

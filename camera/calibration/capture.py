@@ -243,7 +243,8 @@ def run_capture(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_capture_pair(args: argparse.Namespace) -> int:
+def run_capture_pair(args: argparse.Namespace, *, preview=True, on_progress=None,
+                     stop_event=None, finish_event=None) -> int:
     output_a: Path = args.output_a
     output_b: Path = args.output_b
     output_a.mkdir(parents=True, exist_ok=True)
@@ -258,14 +259,17 @@ def run_capture_pair(args: argparse.Namespace) -> int:
     detector = create_charuco_detector(board, dictionary)
 
     capture_a, backend_a = open_camera(args.camera_a, args.backend)
+    capture_b = None
     try:
+        actual_a = configure_capture(capture_a, args.width, args.height, getattr(args, "fps", 30.0))
         capture_b, backend_b = open_camera(args.camera_b, args.backend)
+        actual_b = configure_capture(capture_b, args.width, args.height, getattr(args, "fps", 30.0))
     except Exception:
         capture_a.release()
+        if capture_b is not None:
+            capture_b.release()
         raise
 
-    actual_a = configure_capture(capture_a, args.width, args.height)
-    actual_b = configure_capture(capture_b, args.width, args.height)
     saved = 0
     last_saved = -args.interval
     file_index = next_capture_index(output_a, output_b)
@@ -277,8 +281,10 @@ def run_capture_pair(args: argparse.Namespace) -> int:
     stability_reference_b: tuple[np.ndarray, np.ndarray] | None = None
     stable_since: float | None = None
     window_name = "Calibration Capture - Two Cameras"
-    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    if preview:
+        cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
     window_initialized = False
+    next_progress = 0.0
     print(
         f"카메라 A={args.camera_a} ({backend_a}, {actual_a[0]}x{actual_a[1]}), "
         f"카메라 B={args.camera_b} ({backend_b}, {actual_b[0]}x{actual_b[1]})"
@@ -292,6 +298,10 @@ def run_capture_pair(args: argparse.Namespace) -> int:
 
     try:
         while True:
+            if stop_event is not None and stop_event.is_set():
+                raise InterruptedError("보정이 취소되었습니다. 이전 활성 보정은 유지합니다.")
+            if finish_event is not None and finish_event.is_set():
+                break
             # Grab both frames before decoding either one to minimize the
             # temporal gap between the two paired calibration images.
             ok_grab_a = capture_a.grab()
@@ -433,19 +443,14 @@ def run_capture_pair(args: argparse.Namespace) -> int:
                 saved,
                 status_detail_b,
             )
-            preview = resize_preview(
-                side_by_side(display_a, display_b),
-                args.preview_width,
-                args.preview_height,
-            )
-            if not window_initialized:
-                cv2.resizeWindow(window_name, preview.shape[1], preview.shape[0])
-                window_initialized = True
-            cv2.imshow(window_name, preview)
-            key = cv2.waitKey(1) & 0xFF
-
-            if key in (27, ord("q")):
-                break
+            if preview:
+                display = resize_preview(side_by_side(display_a, display_b), args.preview_width, args.preview_height)
+                if not window_initialized:
+                    cv2.resizeWindow(window_name, display.shape[1], display.shape[0])
+                    window_initialized = True
+                cv2.imshow(window_name, display)
+                if cv2.waitKey(1) & 0xFF in (27, ord("q")):
+                    break
             if (
                 stability_ready
                 and now - last_saved >= args.interval
@@ -458,10 +463,16 @@ def run_capture_pair(args: argparse.Namespace) -> int:
                 file_index += 1
                 last_saved = now
                 print(f"저장: {output_path_a} + {output_path_b}")
+            if on_progress is not None and now >= next_progress:
+                on_progress({"phase": "calibration_capture", "frames": [display_a, display_b],
+                             "saved_pairs": saved, "common_corners": len(common_ids),
+                             "stable_elapsed": stable_elapsed})
+                next_progress = now + 0.25
     finally:
         capture_a.release()
         capture_b.release()
-        cv2.destroyAllWindows()
+        if preview:
+            cv2.destroyAllWindows()
 
     print(f"촬영 완료: {saved}쌍")
     print(f"카메라 A 이미지: {output_a}")

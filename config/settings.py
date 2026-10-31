@@ -47,6 +47,11 @@ def positive(value, label: str, integer: bool = False):
 
 def load_config(path: Path) -> dict:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
+    return validate_config(data)
+
+
+def validate_config(data: dict) -> dict:
+    """Validate before saving settings as well as when reading them."""
     if data.get("schema_version") != 1:
         raise ValueError("지원하지 않는 collection 설정 버전입니다.")
     for name in ("cameras", "gateway", "nodes", "board", "calibration"):

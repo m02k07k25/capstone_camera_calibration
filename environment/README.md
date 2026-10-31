@@ -20,3 +20,5 @@ python -m venv .venv
 ```
 
 스크립트는 기존 가상환경이 있으면 재사용합니다. 기존 CUDA용 PyTorch 환경도 유지할 수 있습니다. ESP-IDF의 설정 파일과 빌드 진입점은 `boards/esp32/`에 있습니다.
+
+데스크톱 UI는 `python collect_data.py ui`로 실행합니다. Python 기본 Tkinter와 수집 의존성의 Pillow를 사용합니다. `tkinter`를 찾을 수 없다면 Python 설치 프로그램에서 Tcl/Tk 구성 요소를 설치하세요. `ui --demo`로 장치 없이 확인할 수 있습니다.

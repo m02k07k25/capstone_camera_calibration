@@ -1,0 +1,65 @@
+"""Hardware doubles shared by collection tests."""
+
+import time
+
+import cv2
+import numpy as np
+
+
+class FakeCapture:
+    def __init__(self):
+        self.active = True
+
+    def set(self, *args):
+        return True
+
+    def get(self, prop):
+        return {cv2.CAP_PROP_FRAME_WIDTH: 64, cv2.CAP_PROP_FRAME_HEIGHT: 48, cv2.CAP_PROP_FPS: 30}.get(prop, 0)
+
+    def grab(self):
+        time.sleep(0.003)
+        return self.active
+
+    def retrieve(self):
+        return True, np.full((48, 64, 3), 120, dtype=np.uint8)
+
+    def read(self):
+        return self.retrieve() if self.grab() else (False, None)
+
+    def release(self):
+        self.active = False
+
+
+class FakeSerial:
+    def __init__(self, missing_node=False):
+        self.buffer = bytearray()
+        self.base = time.monotonic_ns()
+        self.sequence = 0
+        self.missing_node = missing_node
+
+    def stamp(self):
+        return 2_000_000 + (time.monotonic_ns() - self.base) // 1000
+
+    @property
+    def in_waiting(self):
+        return len(self.buffer)
+
+    def write(self, data):
+        sequence = int(data.decode().strip().split(",")[1])
+        stamp = self.stamp()
+        self.buffer.extend(f"PC_SYNC_RESP,{sequence},{stamp},{stamp}\n".encode())
+        return len(data)
+
+    def read(self, size):
+        if not self.buffer:
+            time.sleep(0.003)
+            stamp = self.stamp()
+            for node in range(1, 8 if self.missing_node else 9):
+                self.buffer.extend(f"DATA,{node},{self.sequence},{stamp},{stamp},{stamp // 25},{stamp - 1000},0,1,2,3,4,5\n".encode())
+            self.sequence += 1
+        chunk = bytes(self.buffer[:size])
+        del self.buffer[:size]
+        return chunk
+
+    def close(self):
+        pass
