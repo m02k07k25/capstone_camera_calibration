@@ -1,6 +1,6 @@
-# 카메라 2대 + IMU 8대 통합 데이터 수집
+# 카메라·IMU 통합 데이터 수집
 
-`collect_data` 브랜치는 USB 카메라 2대와 USB로 연결한 ESP32 게이트웨이 1대에서 데이터를 받습니다. IMU 노드 8대는 ESP-NOW로 게이트웨이에 전송합니다. 카메라·IMU의 원본과 시간 동기화 기록을 같은 세션에 저장하고, 저장 영상은 YOLO 기반 스테레오 3D 복원에 사용할 수 있습니다.
+기본 수집 모드는 USB 카메라 2대와 USB로 연결한 ESP32 게이트웨이 1대를 사용하며 IMU 노드 8대를 기다립니다. 포트나 장비가 부족할 때는 임시 단일 카메라 모드와 `--required-nodes`로 더 적은 노드를 사용해 영상·IMU 원본을 수집할 수 있습니다. 스테레오 3D 복원은 보정된 카메라 2대 세션에만 적용됩니다.
 
 ## 코드 구성과 출처
 
@@ -80,7 +80,17 @@ OpenCV의 공식 설명: [ChArUco 검출](https://docs.opencv.org/4.11.0/df/d4a/
 .\.venv\Scripts\python.exe collect_data.py calibrate --images data/my_charuco_pairs
 ```
 
-## 4. 카메라·보드 동시 수집
+## 4. 카메라·IMU 동시 수집
+
+실시간으로 장치를 먼저 확인하려면 프로젝트 폴더의 `monitor_devices.cmd`를 더블클릭하거나 다음 명령을 실행합니다.
+
+```powershell
+.\.venv\Scripts\python.exe collect_data.py monitor
+```
+
+별도 창에 두 카메라 영상과 실제 해상도·FPS, 게이트웨이 동기화 응답, 노드 ID별 수신·시각 동기화 상태와 샘플 수가 표시됩니다. 기본 요청 해상도는 640×480이며, 드라이버가 다른 해상도를 선택하면 실제 값을 표시합니다. 스테레오 보정 파일이나 모든 노드가 없어도 계속 열려 있습니다. 영상 녹화는 하지 않고 `data/monitor/`에 진단용 시리얼 로그와 `status.json`을 남깁니다. `--single-camera`, `--required-nodes 2`, `--port COM10`, `--width 1920 --height 1080`으로 확인 구성을 지정할 수 있습니다. `종료` 버튼이나 `Esc`로 닫으면 장치를 해제합니다. 수집 명령을 실행하기 전에 확인 창을 닫으세요.
+
+확인 화면에서 카메라 프레임 읽기가 연속 실패하면 해당 영상에 오류를 표시하고 2초 간격으로 다시 연결합니다. 창 크기를 바꾸면 두 영상이 각 영역 안에 맞춰집니다.
 
 ```powershell
 .\.venv\Scripts\python.exe collect_data.py record --duration 60 --subject-id P01 --action shoulder_flexion
@@ -88,7 +98,19 @@ OpenCV의 공식 설명: [ChArUco 검출](https://docs.opencv.org/4.11.0/df/d4a/
 
 이번 촬영에서 보정부터 이어서 하려면 `record --calibrate --duration 60`을 사용합니다.
 
-8개 노드에서 유효한 센서 시각을 받고 PC↔게이트웨이 동기화 응답을 3번 이상 받은 뒤 녹화를 자동 시작합니다. `--duration`은 **준비 완료 이후**의 길이입니다. 펌웨어 센서 시계 보정에 최소 약 15초가 걸리며 기본 준비 제한 시간은 60초입니다. `--duration`을 생략하면 `Q`/`ESC` 또는 `Ctrl+C`까지 수집합니다. `--no-preview`로 화면 표시를 끌 수 있습니다.
+기본은 8개 노드가 준비된 뒤 녹화를 시작합니다. `--required-nodes N`으로 시작/유지에 필요한 유효 노드 수를 1~8 사이에서 지정할 수 있습니다. 노드는 센서 시각과 PC↔게이트웨이 시계 동기화가 유효해야 셉니다. `--duration`은 **준비 완료 이후**의 길이입니다. 펌웨어 센서 시계 보정에 최소 약 15초가 걸리며 기본 준비 제한 시간은 60초입니다. `--duration`을 생략하면 `Q`/`ESC` 또는 `Ctrl+C`까지 수집합니다. `--no-preview`로 화면 표시를 끌 수 있습니다.
+
+### 임시 단일 카메라 수집
+
+스테레오 보정이 없거나 카메라 한 대만 연결된 상태에서 영상과 IMU 원본을 확인하려면 다음 모드를 사용합니다.
+
+```powershell
+.\.venv\Scripts\python.exe collect_data.py record --single-camera --required-nodes 2 --port COM8 --duration 60 --subject-id P01 --action temporary_check
+```
+
+`--port` 값은 실제 게이트웨이 COM 포트로 바꾸세요. 이 모드는 설정의 `cameras.a`만 열고 스테레오 보정 파일을 요구하지 않습니다. 동기화된 노드 2대가 준비되고, 녹화 중에도 최소 2대가 유효한 동안 영상을 기록합니다. `--required-nodes`는 단일 카메라 모드 없이도 사용할 수 있으며, 생략하면 기존처럼 8대를 요구합니다.
+
+단일 카메라 세션에는 `camera_a.avi`, `camera_a_frames.csv`, IMU/게이트웨이 로그와 `session.json`이 저장됩니다. 스테레오 3D 후처리는 적용되지 않으며, `process` 명령은 단일 카메라 세션에 명시적 오류를 반환합니다. 단일 카메라 모드에서는 `--calibrate`를 사용할 수 없습니다.
 
 카메라별 획득 스레드·영상 저장 스레드와 시리얼 스레드가 독립적으로 실행됩니다. 수집 중에는 YOLO를 실행하지 않습니다. 영상 저장 큐 초과, 카메라/시리얼 오류, IMU 연결·동기화 유실은 오류로 기록하고 수집을 중단합니다. IMU 원본과 실패 원인은 남습니다. 자동 재연결로 서로 다른 장치 시계를 하나의 연속 기록에 섞지 않습니다.
 
@@ -96,17 +118,17 @@ OpenCV의 공식 설명: [ChArUco 검출](https://docs.opencv.org/4.11.0/df/d4a/
 data/sessions/session_<UTC 시각>/
   session.json                설정, 사람/동작, 시작·종료 시각, 코드 해시, 통계/오류
   camera_a.avi                카메라 A 원본 해상도 MJPG 영상
-  camera_b.avi                카메라 B 원본 해상도 MJPG 영상
+  camera_b.avi                스테레오 모드에서만 저장되는 카메라 B 영상
   camera_a_frames.csv         영상 프레임 인덱스, grab 전후·retrieve 완료 시각
-  camera_b_frames.csv
+  camera_b_frames.csv         스테레오 모드에서만 저장
   imu_raw.csv                 노드별 raw 가속도·자이로, 센서/보드/호스트 시각
   clock_sync.csv              PC_SYNC 왕복 시각과 채택/거부 여부·시계 모델
   gateway_raw.log             수신한 시리얼 바이트 그대로
   gateway_health.jsonl        펌웨어 GATEWAY_HEALTH/NODE_HEALTH 구조화 기록
-  calibration/                이번 세션에서 사용한 보정 파일과 해시
+  calibration/                스테레오 모드에서 사용한 보정 파일과 해시 (단일 카메라 모드 제외)
 ```
 
-MJPG AVI는 손실 압축입니다. 프레임별 CSV의 `video_frame_index`가 해당 영상의 0부터 시작하는 인덱스입니다. AVI 재생 FPS나 프레임 번호로 촬영 시각을 역산하지 마세요. 호스트가 관측한 프레임만 셀 수 있으며 카메라 내부·USB 단계에서 이미 유실된 노출을 모두 검출할 수는 없습니다. 두 1080p 영상과 IMU를 함께 기록할 디스크 여유 공간/처리량을 확인하세요.
+MJPG AVI는 손실 압축입니다. 프레임별 CSV의 `video_frame_index`가 해당 영상의 0부터 시작하는 인덱스입니다. AVI 재생 FPS나 프레임 번호로 촬영 시각을 역산하지 마세요. 호스트가 관측한 프레임만 셀 수 있으며 카메라 내부·USB 단계에서 이미 유실된 노출을 모두 검출할 수는 없습니다. 스테레오 모드에서 두 1080p 영상과 IMU를 함께 기록할 디스크 여유 공간/처리량을 확인하세요.
 
 `imu_raw.csv`는 `warmup`, `record`, `drain` 구간을 보존합니다. 종료 시 지연 도착하는 IMU를 위해 약 0.3초 더 읽습니다. 분석 구간은 `session.json`의 시작/종료 시각으로 정합니다. `sensor_gateway_us=-1` 또는 PC 시계 모델이 준비되지 않은 샘플은 `sample_time_valid=0`이며 추정 시각을 채우지 않습니다. 한 데이터 패킷에 샘플이 여러 개 있으므로 `packet_seq`만으로 샘플 중복 제거를 하면 안 됩니다.
 

@@ -141,11 +141,12 @@ class FakeCapture:
 
 
 class FakeSerial:
-    def __init__(self, missing_node=False):
+    def __init__(self, missing_node=False, node_count=8):
         self.buffer = bytearray()
         self.base = time.monotonic_ns()
         self.sequence = 0
         self.missing_node = missing_node
+        self.node_count = node_count
 
     def stamp(self):
         return 2_000_000 + (time.monotonic_ns() - self.base) // 1000
@@ -164,7 +165,8 @@ class FakeSerial:
         if not self.buffer:
             time.sleep(0.003)
             stamp = self.stamp()
-            for node in range(1, 8 if self.missing_node else 9):
+            last_node = self.node_count - int(self.missing_node)
+            for node in range(1, last_node + 1):
                 self.buffer.extend(f"DATA,{node},{self.sequence},{stamp},{stamp},{stamp // 25},{stamp - 1000},0,1,2,3,4,5\n".encode())
             self.sequence += 1
         chunk = bytes(self.buffer[:size])
@@ -176,7 +178,8 @@ class FakeSerial:
 
 
 class RecordingTests(unittest.TestCase):
-    def run_fake(self, root, missing_node=False, slow_writer=False):
+    def run_fake(self, root, missing_node=False, slow_writer=False, single_camera=False,
+                 required_nodes=8, fake_node_count=8):
         config = default_config()
         config["cameras"].update(width=64, height=48, queue_frames=1 if slow_writer else 16)
         config["gateway"].update(sync_interval_seconds=0.025, warmup_timeout_seconds=0.4, stale_seconds=1)
@@ -198,10 +201,11 @@ class RecordingTests(unittest.TestCase):
 
         with patch("collection.record.validate_calibration", return_value=({}, {})), \
              patch("collection.record.open_camera", side_effect=lambda *args: (FakeCapture(), "fake")), \
-             patch("collection.record.open_serial", side_effect=lambda *_: FakeSerial(missing_node)), \
+             patch("collection.record.open_serial", side_effect=lambda *_: FakeSerial(missing_node, fake_node_count)), \
              patch("collection.record.cv2.VideoWriter", SlowWriter if slow_writer else real_writer), \
              redirect_stdout(io.StringIO()):
-            return record(config, root / "config" / "collection.json", duration=0.16, preview=False)
+            return record(config, root / "config" / "collection.json", duration=0.16, preview=False,
+                          single_camera=single_camera, required_nodes=required_nodes)
 
     def test_eight_nodes_two_videos_and_frame_timestamps(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -224,6 +228,25 @@ class RecordingTests(unittest.TestCase):
             with (session / "imu_raw.csv").open() as source:
                 rows = [row for row in csv.DictReader(source) if row["phase"] == "record"]
             self.assertEqual({int(row["node_id"]) for row in rows}, set(range(1, 9)))
+            self.assertTrue(all(row["sample_time_valid"] == "1" for row in rows))
+
+    def test_single_camera_two_nodes_without_stereo_calibration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = self.run_fake(Path(directory), single_camera=True,
+                                    required_nodes=2, fake_node_count=2)
+            metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["status"], "complete")
+            self.assertEqual(metadata["camera_mode"], "single")
+            self.assertEqual(metadata["camera_names"], ["a"])
+            self.assertEqual(metadata["required_node_count"], 2)
+            self.assertEqual(metadata["active_node_ids_at_start"], [1, 2])
+            self.assertTrue((session / "camera_a.avi").is_file())
+            self.assertTrue((session / "camera_a_frames.csv").is_file())
+            self.assertFalse((session / "camera_b.avi").exists())
+            self.assertFalse((session / "calibration").exists())
+            with (session / "imu_raw.csv").open(encoding="utf-8") as source:
+                rows = [row for row in csv.DictReader(source) if row["phase"] == "record"]
+            self.assertEqual({int(row["node_id"]) for row in rows}, {1, 2})
             self.assertTrue(all(row["sample_time_valid"] == "1" for row in rows))
 
     def test_missing_node_prevents_recording_and_keeps_diagnostics(self):

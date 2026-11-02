@@ -74,13 +74,10 @@ class VideoReader:
 
 
 def process(session, model_path, device="auto", max_pair_gap_ms=20.0, limit=0):
-    # Collection does not import torch/YOLO; only offline processing needs them.
-    from models.runtime import load_model, predict_pair, resolve_device
-    from camera.pose_estimation import result_payload
-    from camera.stereo_pose import load_stereo_calibration, triangulate_keypoints, format_coco_3d
-
     session = Path(session).resolve()
     metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
+    if metadata.get("camera_mode") == "single":
+        raise ValueError("단일 카메라 임시 세션은 현재 스테레오 3D 처리 대상이 아닙니다. 영상과 IMU 원본은 세션 폴더에 저장되어 있습니다.")
     a = frame_rows(session / "camera_a_frames.csv")
     b = frame_rows(session / "camera_b_frames.csv")
     if not a or not b:
@@ -90,6 +87,11 @@ def process(session, model_path, device="auto", max_pair_gap_ms=20.0, limit=0):
     if digest(calibration_path) != manifest["files"]["stereo.npz"]["sha256"]:
         raise ValueError("세션에 보존된 스테레오 보정 파일의 해시가 다릅니다.")
     calibration = load_stereo_calibration(calibration_path)
+    # Collection does not import torch/YOLO; only offline processing needs them.
+    from models.runtime import load_model, predict_pair, resolve_device
+    from camera.pose_estimation import result_payload
+    from camera.stereo_pose import triangulate_keypoints, format_coco_3d
+
     model = load_model(Path(model_path))
     args = Namespace(device=resolve_device(device), conf=0.35, imgsz=640, max_persons=4)
     output = unique_directory(session / "derived", "pose")

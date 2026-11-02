@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "cameras": {
-    "a": 0,
-    "b": 1,
+    "a": 2,
+    "b": 3,
     "backend": "dshow",
     "width": 1920,
     "height": 1080,
@@ -11,7 +11,7 @@
     "queue_frames": 16
   },
   "gateway": {
-    "port": "COM7",
+    "port": "COM10",
     "baud": 921600,
     "sync_interval_seconds": 1.0,
     "max_sync_rtt_ms": 100.0,

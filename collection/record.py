@@ -364,21 +364,30 @@ def verify_video(path, expected_frames):
         capture.release()
 
 
-def record(config, config_path, duration=None, preview=True, subject_id=None, action=None):
-    manifest, paths = validate_calibration(config, config_path)
+def record(config, config_path, duration=None, preview=True, subject_id=None, action=None,
+           single_camera=False, required_nodes=8):
+    if isinstance(required_nodes, bool) or not isinstance(required_nodes, int) or not 1 <= required_nodes <= 8:
+        raise ValueError("required_nodes는 1~8 사이 정수여야 합니다.")
+    camera_names = ("a",) if single_camera else ("a", "b")
+    manifest, paths = (None, None) if single_camera else validate_calibration(config, config_path)
     # Missing dependencies fail before opening devices or creating a session.
     try:
         import serial  # noqa: F401
     except ImportError as exc:
         raise RuntimeError("먼저 python -m pip install -r environment/requirements-collect.txt를 실행하세요.") from exc
     session = unique_directory(resolve_path(config_path, config["output_directory"]), "session")
-    snapshot_calibration(session / "calibration", manifest, paths)
+    if manifest is not None:
+        snapshot_calibration(session / "calibration", manifest, paths)
     recording, stopping, errors = threading.Event(), threading.Event(), queue.Queue()
-    cameras = [CameraRecorder(name, config["cameras"], session, recording, stopping, errors) for name in ("a", "b")]
+    cameras = [CameraRecorder(name, config["cameras"], session, recording, stopping, errors)
+               for name in camera_names]
     gateway = GatewayRecorder(config["gateway"], session, recording, stopping, errors)
     metadata = {"schema_version": 1, "session_id": session.name, "status": "preparing",
                 "created_utc": datetime.now(timezone.utc).isoformat(), "config": config,
                 "subject_id": subject_id, "action": action, "source": source_metadata(),
+                "camera_mode": "single" if single_camera else "stereo",
+                "camera_names": list(camera_names), "required_node_count": required_nodes,
+                "active_node_ids_at_start": [],
                 "clock": "host time.monotonic_ns; device times are microseconds since boot",
                 "camera_timestamp_policy": "grab start/end and retrieve completion on host; exposure time unknown",
                 "video_timing": "AVI nominal FPS is for playback; use per-camera CSV timestamps for alignment",
@@ -401,34 +410,39 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
             now = time.monotonic_ns()
             snapshot = gateway.snapshot()
             nodes = ready_nodes(snapshot, now, config["gateway"]["stale_seconds"])
-            if not started and len(nodes) == 8 and all(c.ready.is_set() for c in cameras):
+            if not started and len(nodes) >= required_nodes and all(c.ready.is_set() for c in cameras):
                 start_ns = time.monotonic_ns()
                 for camera in cameras:
                     camera.start_ns = start_ns
-                metadata.update(status="recording", start_monotonic_ns=start_ns, start_unix_ns=time.time_ns())
+                metadata.update(status="recording", start_monotonic_ns=start_ns, start_unix_ns=time.time_ns(),
+                                active_node_ids_at_start=nodes)
                 write_json(session / "session.json", metadata)
                 initial_epoch = snapshot["gateway_epoch"]
                 gateway.mark_record_start()
                 recording.set()
                 started = True
-                print("동기화 준비 완료. 카메라 2대 / IMU 8대 수집 시작. Q/ESC 또는 Ctrl+C로 종료합니다.")
+                print(f"동기화 준비 완료. 카메라 {len(cameras)}대 / 유효 IMU 노드 {len(nodes)}대 수집 시작. "
+                      "Q/ESC 또는 Ctrl+C로 종료합니다.")
             if not started and time.monotonic() - began > config["gateway"]["warmup_timeout_seconds"]:
-                raise RuntimeError(f"준비 시간 초과: 유효한 동기화 IMU {nodes}; 노드 ID/펌웨어/포트를 확인하세요.")
+                raise RuntimeError(f"준비 시간 초과: 유효한 동기화 IMU {len(nodes)}/{required_nodes}대 {nodes}; "
+                                   "노드 ID/펌웨어/포트를 확인하세요.")
             if started:
-                if len(nodes) != 8 or snapshot["gateway_epoch"] != initial_epoch:
-                    raise RuntimeError(f"수집 중 IMU 동기화/연결 유실: 현재 유효 노드 {nodes}")
+                if len(nodes) < required_nodes or snapshot["gateway_epoch"] != initial_epoch:
+                    raise RuntimeError(f"수집 중 IMU 동기화/연결 유실: 현재 유효 노드 "
+                                       f"{len(nodes)}/{required_nodes}대 {nodes}")
                 if duration is not None and now - metadata["start_monotonic_ns"] >= duration * 1e9:
                     stop_reason, finished = "duration", True
                     break
             if now >= next_status:
                 counts = ", ".join(f"{i}:{v['record_samples']}" for i, v in snapshot["nodes"].items())
-                print(f"{'REC' if started else '준비'} | 동기화 {len(nodes)}/8 | IMU {counts}", flush=True)
+                print(f"{'REC' if started else '준비'} | 동기화 {len(nodes)}/{required_nodes} | IMU {counts}", flush=True)
                 next_status = now + 1_000_000_000
             if preview:
                 frames = [c.snapshot()[1] for c in cameras]
                 if all(f is not None for f in frames):
-                    image = resize_preview(side_by_side(*frames), 1280, 720)
-                    cv2.putText(image, f"{'REC' if started else 'WARMUP'} | IMU {len(nodes)}/8 | Q: stop", (15, 30),
+                    combined = frames[0] if len(frames) == 1 else side_by_side(*frames)
+                    image = resize_preview(combined, 1280, 720)
+                    cv2.putText(image, f"{'REC' if started else 'WARMUP'} | IMU {len(nodes)}/{required_nodes} | Q: stop", (15, 30),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
                     cv2.imshow("collect_data", image)
                 if cv2.waitKey(1) & 0xFF in (27, ord("q")):
