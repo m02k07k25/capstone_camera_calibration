@@ -35,11 +35,16 @@ def configure_capture(
     capture: cv2.VideoCapture,
     width: int,
     height: int,
+    fps: float | None = None,
 ) -> tuple[int, int]:
+    """Set MJPG last: DirectShow may renegotiate the subtype for size/FPS."""
     if width:
         capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     if height:
         capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    if fps is not None:
+        capture.set(cv2.CAP_PROP_FPS, fps)
+    capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     return (
         int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)),
         int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)),

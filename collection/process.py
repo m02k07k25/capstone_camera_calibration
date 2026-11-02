@@ -86,6 +86,8 @@ def process(session, model_path, device="auto", max_pair_gap_ms=20.0, limit=0):
     manifest = json.loads((session / "calibration" / "manifest.json").read_text(encoding="utf-8"))
     if digest(calibration_path) != manifest["files"]["stereo.npz"]["sha256"]:
         raise ValueError("세션에 보존된 스테레오 보정 파일의 해시가 다릅니다.")
+    from camera.stereo_pose import load_stereo_calibration
+
     calibration = load_stereo_calibration(calibration_path)
     # Collection does not import torch/YOLO; only offline processing needs them.
     from models.runtime import load_model, predict_pair, resolve_device

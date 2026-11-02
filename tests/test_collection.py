@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,7 @@ from config.settings import default_config, load_config, write_json
 from collection.process import pair_frames, VideoReader
 from collection.protocol import ClockModel, LineFramer, parse_data, parse_health
 from collection.record import record
+from tests.fakes import FakeCapture, FakeSerial
 
 
 class ProtocolTests(unittest.TestCase):
@@ -119,67 +121,12 @@ class CalibrationTests(unittest.TestCase):
                 validate_calibration(config, config_path)
 
 
-class FakeCapture:
-    def __init__(self):
-        self.active = True
-
-    def set(self, *args):
-        return True
-
-    def get(self, prop):
-        return {cv2.CAP_PROP_FRAME_WIDTH: 64, cv2.CAP_PROP_FRAME_HEIGHT: 48, cv2.CAP_PROP_FPS: 30}.get(prop, 0)
-
-    def grab(self):
-        time.sleep(0.003)
-        return self.active
-
-    def retrieve(self):
-        return True, np.full((48, 64, 3), 120, dtype=np.uint8)
-
-    def release(self):
-        self.active = False
 
 
-class FakeSerial:
-    def __init__(self, missing_node=False, node_count=8):
-        self.buffer = bytearray()
-        self.base = time.monotonic_ns()
-        self.sequence = 0
-        self.missing_node = missing_node
-        self.node_count = node_count
-
-    def stamp(self):
-        return 2_000_000 + (time.monotonic_ns() - self.base) // 1000
-
-    @property
-    def in_waiting(self):
-        return len(self.buffer)
-
-    def write(self, data):
-        sequence = int(data.decode().strip().split(",")[1])
-        stamp = self.stamp()
-        self.buffer.extend(f"PC_SYNC_RESP,{sequence},{stamp},{stamp}\n".encode())
-        return len(data)
-
-    def read(self, size):
-        if not self.buffer:
-            time.sleep(0.003)
-            stamp = self.stamp()
-            last_node = self.node_count - int(self.missing_node)
-            for node in range(1, last_node + 1):
-                self.buffer.extend(f"DATA,{node},{self.sequence},{stamp},{stamp},{stamp // 25},{stamp - 1000},0,1,2,3,4,5\n".encode())
-            self.sequence += 1
-        chunk = bytes(self.buffer[:size])
-        del self.buffer[:size]
-        return chunk
-
-    def close(self):
-        pass
 
 
 class RecordingTests(unittest.TestCase):
-    def run_fake(self, root, missing_node=False, slow_writer=False, single_camera=False,
-                 required_nodes=8, fake_node_count=8):
+    def run_fake(self, root, missing_node=False, slow_writer=False, fake_node_count=8, **record_options):
         config = default_config()
         config["cameras"].update(width=64, height=48, queue_frames=1 if slow_writer else 16)
         config["gateway"].update(sync_interval_seconds=0.025, warmup_timeout_seconds=0.4, stale_seconds=1)
@@ -204,8 +151,43 @@ class RecordingTests(unittest.TestCase):
              patch("collection.record.open_serial", side_effect=lambda *_: FakeSerial(missing_node, fake_node_count)), \
              patch("collection.record.cv2.VideoWriter", SlowWriter if slow_writer else real_writer), \
              redirect_stdout(io.StringIO()):
-            return record(config, root / "config" / "collection.json", duration=0.16, preview=False,
-                          single_camera=single_camera, required_nodes=required_nodes)
+            return record(config, root / "config" / "collection.json", duration=record_options.pop("duration", 0.16),
+                          preview=False, **record_options)
+
+    def test_ui_stop_finalizes_videos_and_reports_progress(self):
+        stop = threading.Event()
+        updates = []
+
+        def progress(update):
+            updates.append(update)
+            if update["phase"] == "recording" and all(s["written"] > 0 for s in update["cameras"].values()):
+                stop.set()
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = self.run_fake(Path(directory), duration=3, stop_event=stop, on_progress=progress)
+            metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
+            self.assertTrue(stop.is_set())
+            self.assertEqual(metadata["status"], "complete")
+            self.assertEqual(metadata["stop_reason"], "user")
+            self.assertLess(metadata["record_elapsed_seconds"], 2)
+            self.assertTrue(any(update["phase"] == "warmup" for update in updates))
+            for name in ("a", "b"):
+                self.assertGreater(metadata["cameras"][name]["written"], 0)
+                self.assertEqual(metadata["cameras"][name]["written"], metadata["cameras"][name]["record_captured"])
+
+    def test_ui_cancel_warmup_does_not_claim_recording_completed(self):
+        stop = threading.Event()
+
+        def progress(update):
+            if update["phase"] == "warmup":
+                stop.set()
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = self.run_fake(Path(directory), missing_node=True, stop_event=stop, on_progress=progress)
+            metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["status"], "cancelled")
+            self.assertIsNone(metadata["start_monotonic_ns"])
+            self.assertTrue(all(s["written"] == 0 for s in metadata["cameras"].values()))
 
     def test_eight_nodes_two_videos_and_frame_timestamps(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -231,9 +213,11 @@ class RecordingTests(unittest.TestCase):
             self.assertTrue(all(row["sample_time_valid"] == "1" for row in rows))
 
     def test_single_camera_two_nodes_without_stereo_calibration(self):
+        updates = []
         with tempfile.TemporaryDirectory() as directory:
             session = self.run_fake(Path(directory), single_camera=True,
-                                    required_nodes=2, fake_node_count=2)
+                                    required_nodes=2, fake_node_count=2, duration=0.4,
+                                    on_progress=updates.append)
             metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["status"], "complete")
             self.assertEqual(metadata["camera_mode"], "single")
@@ -244,6 +228,9 @@ class RecordingTests(unittest.TestCase):
             self.assertTrue((session / "camera_a_frames.csv").is_file())
             self.assertFalse((session / "camera_b.avi").exists())
             self.assertFalse((session / "calibration").exists())
+            recording = next(update for update in updates if update["phase"] == "recording")
+            self.assertEqual(recording["required_nodes"], 2)
+            self.assertEqual(set(recording["cameras"]), {"a"})
             with (session / "imu_raw.csv").open(encoding="utf-8") as source:
                 rows = [row for row in csv.DictReader(source) if row["phase"] == "record"]
             self.assertEqual({int(row["node_id"]) for row in rows}, {1, 2})

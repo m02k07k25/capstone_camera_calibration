@@ -39,15 +39,29 @@ def make_board(config: dict, config_path: Path) -> Path:
     return root / "charuco_board_A4.png"
 
 
-def calibrate(config: dict, config_path: Path, images: Path | None = None) -> Path:
+def calibrate(config: dict, config_path: Path, images: Path | None = None, *, preview=True,
+              stop_event=None, finish_event=None, on_progress=None) -> Path:
     from camera.calibration.cli import build_parser
     parser = build_parser()
 
     def invoke(arguments):
+        check_cancelled()
         args = parser.parse_args(arguments)
-        if args.handler(args) != 0:
+        if args.command == "capture-pair":
+            result = args.handler(args, preview=preview, stop_event=stop_event,
+                                  finish_event=finish_event, on_progress=on_progress)
+        else:
+            if on_progress is not None:
+                on_progress({"phase": "calibrating", "step": args.command})
+            result = args.handler(args)
+        if result != 0:
             raise RuntimeError("카메라 보정 단계가 실패했습니다.")
 
+    def check_cancelled():
+        if stop_event is not None and stop_event.is_set():
+            raise InterruptedError("보정이 취소되었습니다. 이전 활성 보정은 유지합니다.")
+
+    check_cancelled()
     root = resolve_path(config_path, config["calibration"]["directory"])
     run = unique_directory(root, "calibration")
     write_json(run / "settings.json", config)
@@ -61,7 +75,8 @@ def calibrate(config: dict, config_path: Path, images: Path | None = None) -> Pa
         print("양쪽 코너가 안정되면 자동 저장합니다. 충분히 촬영한 뒤 Q/ESC로 보정을 시작합니다.")
         invoke(["capture-pair", *board, "--camera-a", str(camera["a"]), "--camera-b", str(camera["b"]),
                 "--backend", camera["backend"], "--width", str(camera["width"]),
-                "--height", str(camera["height"]), "--output-a", str(a), "--output-b", str(b),
+                "--height", str(camera["height"]), "--fps", str(camera["fps"]),
+                "--output-a", str(a), "--output-b", str(b),
                 "--interval", str(capture_settings["capture_interval_seconds"]),
                 "--stable-seconds", str(capture_settings["stable_seconds"]),
                 "--stability-pixels", str(capture_settings["stability_pixels"])])
@@ -89,6 +104,7 @@ def calibrate(config: dict, config_path: Path, images: Path | None = None) -> Pa
         "files": {name: {"path": str((run / name).relative_to(root)), "sha256": digest(run / name)}
                   for name in ("camera_a.npz", "camera_a.json", "camera_b.npz", "camera_b.json", "stereo.npz", "stereo.json")},
     }
+    check_cancelled()
     write_json(root / "active.json", manifest)
     print(f"보정 설정 저장 완료: {root / 'active.json'}")
     return root / "active.json"

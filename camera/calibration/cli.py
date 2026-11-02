@@ -107,6 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_charuco_arguments(capture_pair)
     capture_pair.add_argument("--width", type=nonnegative_int, default=DEFAULT_CAPTURE_WIDTH)
     capture_pair.add_argument("--height", type=nonnegative_int, default=DEFAULT_CAPTURE_HEIGHT)
+    capture_pair.add_argument("--fps", type=positive_float, default=30.0)
     capture_pair.add_argument(
         "--preview-width",
         type=positive_int,

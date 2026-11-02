@@ -20,3 +20,4 @@ outputs/
 capstone_imu/
 synthetic_rehab_motions/
 data/
+tmp/
