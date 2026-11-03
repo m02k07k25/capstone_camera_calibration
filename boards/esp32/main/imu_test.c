@@ -13,6 +13,8 @@
 
 #define TAG "IMU_TEST"
 
+#include "imu_config.h"
+
 /* Keep the sensor pins and FIFO register setup aligned with espnow_node.c. */
 #define I2C_PORT        I2C_NUM_0
 #define I2C_SDA_GPIO    GPIO_NUM_8
@@ -152,11 +154,11 @@ static esp_err_t fifo_configure(void)
     } settings[] = {
         {REG_CTRL3, 0x44},
         {REG_FUNCTIONS_ENABLE, 0x40},
-        {REG_CTRL1, 0x06},
-        {REG_CTRL2, 0x06},
+        {REG_CTRL1, IMU_ODR_REGISTER_VALUE},
+        {REG_CTRL2, IMU_ODR_REGISTER_VALUE},
         {REG_FIFO_CTRL1, FIFO_WATERMARK_WORDS},
         {REG_FIFO_CTRL2, 0x00},
-        {REG_FIFO_CTRL3, 0x66},
+        {REG_FIFO_CTRL3, IMU_FIFO_BDR_REGISTER_VALUE},
         {REG_FIFO_CTRL4, 0x46},
     };
 
@@ -168,7 +170,7 @@ static esp_err_t fifo_configure(void)
     }
 
     vTaskDelay(pdMS_TO_TICKS(100));
-    ESP_LOGI(TAG, "FIFO configured: accelerometer and gyroscope ODR=120 Hz");
+    ESP_LOGI(TAG, "FIFO configured: accelerometer and gyroscope ODR=%u Hz", ESPNOW_IMU_RATE_HZ);
     return ESP_OK;
 }
 

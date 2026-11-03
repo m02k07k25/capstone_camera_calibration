@@ -21,6 +21,8 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "espnow_protocol.h"
+#include "imu_config.h"
+#include "espnow_tuning.h"
 
 #define TAG "ESPNOW_NODE"
 
@@ -34,6 +36,7 @@
 #define SYNC_RESP_MAGIC ESPNOW_SYNC_RESP_MAGIC
 #define IMU_DATA_MAGIC ESPNOW_IMU_DATA_MAGIC
 #define MAX_FIFO_EVENTS ESPNOW_PROTOCOL_MAX_FIFO_EVENTS
+#define IMU_DATA_HEADER_SIZE ESPNOW_IMU_DATA_HEADER_SIZE
 #define HEALTH_REPORT_INTERVAL_US 10000000LL
 #define FIFO_TAG_GYRO ESPNOW_FIFO_TAG_GYRO
 #define FIFO_TAG_ACCEL ESPNOW_FIFO_TAG_ACCEL
@@ -187,6 +190,7 @@ static void init_wifi(void)
     ESP_ERROR_CHECK(esp_wifi_init(&wifi_config));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
     ESP_ERROR_CHECK(
         esp_wifi_set_channel(
@@ -710,6 +714,12 @@ static void sync_response_task(void *arg)
                 portMAX_DELAY
             ) == pdTRUE) {
 
+            /* Independent node slots avoid eight immediate broadcast replies.
+             * t1 is captured before this delay and t2 after the send lock. */
+            vTaskDelay(pdMS_TO_TICKS(
+                NODE_ID * ESPNOW_SYNC_RESPONSE_SLOT_MS
+            ));
+
             sync_response_packet_t response = {
                 .magic = SYNC_RESP_MAGIC,
                 .node_id = NODE_ID,
@@ -943,12 +953,12 @@ static esp_err_t fifo_configure(void)
         return err;
     }
 
-    err = write_reg(REG_CTRL1, 0x06);
+    err = write_reg(REG_CTRL1, IMU_ODR_REGISTER_VALUE);
     if (err != ESP_OK) {
         return err;
     }
 
-    err = write_reg(REG_CTRL2, 0x06);
+    err = write_reg(REG_CTRL2, IMU_ODR_REGISTER_VALUE);
     if (err != ESP_OK) {
         return err;
     }
@@ -967,7 +977,7 @@ static esp_err_t fifo_configure(void)
         return err;
     }
 
-    err = write_reg(REG_FIFO_CTRL3, 0x66);
+    err = write_reg(REG_FIFO_CTRL3, IMU_FIFO_BDR_REGISTER_VALUE);
     if (err != ESP_OK) {
         return err;
     }
@@ -980,8 +990,8 @@ static esp_err_t fifo_configure(void)
     vTaskDelay(pdMS_TO_TICKS(100));
 
     ESP_LOGI(TAG, "FIFO configured");
-    ESP_LOGI(TAG, "Accelerometer ODR = 120 Hz");
-    ESP_LOGI(TAG, "Gyroscope ODR = 120 Hz");
+    ESP_LOGI(TAG, "Accelerometer ODR = %u Hz", ESPNOW_IMU_RATE_HZ);
+    ESP_LOGI(TAG, "Gyroscope ODR = %u Hz", ESPNOW_IMU_RATE_HZ);
 
     ESP_LOGI(
         TAG,
@@ -1145,6 +1155,11 @@ static void fifo_poll_task(void *arg)
     bool overflow_seen = false;
     uint32_t raw_examples_logged = 0;
     int64_t last_report_us = esp_timer_get_time();
+    imu_data_packet_t tx_packet = {0};
+    bool tx_packet_active = false;
+    int64_t packet_started_us = 0;
+
+    vTaskDelay(pdMS_TO_TICKS(NODE_ID * 10U));
 
     while (true) {
         uint16_t fifo_level = 0;
@@ -1176,10 +1191,10 @@ static void fifo_poll_task(void *arg)
         if (overflow) {
             overflow_seen = true;
             diagnostics.overflow_observations++;
+            if (tx_packet_active) {
+                tx_packet.fifo_overflow_flag = 1;
+            }
         }
-
-        imu_data_packet_t tx_packet = {0};
-        bool tx_packet_active = false;
 
         for (uint16_t i = 0; i < fifo_level; i++) {
             uint8_t tag = 0;
@@ -1217,6 +1232,7 @@ static void fifo_poll_task(void *arg)
                 );
 
                 tx_packet_active = true;
+                packet_started_us = esp_timer_get_time();
             }
 
             fifo_event_t *event =
@@ -1281,8 +1297,12 @@ static void fifo_poll_task(void *arg)
             }
         }
 
-        if (tx_packet_active && tx_packet.word_count > 0) {
+        if (tx_packet_active && tx_packet.word_count > 0 &&
+            (tx_packet.word_count >= MAX_FIFO_EVENTS ||
+             esp_timer_get_time() - packet_started_us >=
+                ESPNOW_IMU_BATCH_MAX_DELAY_US)) {
             send_fifo_packet(&tx_packet, &diagnostics);
+            tx_packet_active = false;
         }
 
         last_report_us = report_fifo_health_if_due(
@@ -1304,14 +1324,16 @@ void app_main(void)
 {
     ESP_LOGI(
         TAG,
-        "NODE_START,build=TXWAIT_V2_RETX,node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
-        ",scl_gpio=%d,imu_addr=0x%02X,fifo_odr_hz=120",
+        "NODE_START,build=BATCH_60HZ_V3,node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
+        ",scl_gpio=%d,imu_addr=0x%02X,fifo_odr_hz=%u,phy_mbps=%u",
         (unsigned)NODE_ID,
         (unsigned)ESPNOW_CHANNEL,
         (int)I2C_PORT,
         (int)I2C_SDA_GPIO,
         (int)I2C_SCL_GPIO,
-        (unsigned)IMU_I2C_ADDR
+        (unsigned)IMU_I2C_ADDR,
+        (unsigned)ESPNOW_IMU_RATE_HZ,
+        (unsigned)ESPNOW_PHY_RATE_MBPS
     );
 
     init_wifi();
@@ -1326,6 +1348,7 @@ void app_main(void)
     peer.encrypt = false;
 
     ESP_ERROR_CHECK(esp_now_add_peer(&peer));
+    ESP_ERROR_CHECK(espnow_configure_peer_rate(broadcast_mac));
 
     ESP_LOGI(TAG, "ESP-NOW sender ready");
 
@@ -1482,6 +1505,6 @@ void app_main(void)
 
         tx_stat_record_heartbeat(send_err);
 
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(ESPNOW_HEARTBEAT_PERIOD_MS));
     }
 }

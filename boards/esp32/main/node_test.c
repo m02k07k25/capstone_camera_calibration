@@ -19,6 +19,8 @@
 #include "esp_err.h"
 
 #include "espnow_protocol.h"
+#include "imu_config.h"
+#include "espnow_tuning.h"
 
 #define TAG "ESPNOW_NODE_TEST"
 
@@ -30,16 +32,23 @@
 #error "ESPNOW_NODE_ID must be between 1 and 8"
 #endif
 
-#define SAMPLE_RATE_HZ 120
-#define SAMPLE_PERIOD_US 8333
-#define SAMPLES_PER_PACKET 5
+#ifndef ESPNOW_TEST_LOAD_MULTIPLIER
+#define ESPNOW_TEST_LOAD_MULTIPLIER 1
+#endif
+#ifndef ESPNOW_TEST_SAMPLES_PER_PACKET
+#define ESPNOW_TEST_SAMPLES_PER_PACKET 5
+#endif
+#define SAMPLE_RATE_HZ (ESPNOW_IMU_RATE_HZ * ESPNOW_TEST_LOAD_MULTIPLIER)
+#define SAMPLE_PERIOD_US (1000000 / SAMPLE_RATE_HZ)
+#define SAMPLES_PER_PACKET ESPNOW_TEST_SAMPLES_PER_PACKET
 #define SYNC_QUEUE_LENGTH 8
 #define RETX_REQUEST_QUEUE_LENGTH 8
-#define SAMPLE_QUEUE_LENGTH 24
+#define SAMPLE_QUEUE_LENGTH 128
 #define HEALTH_REPORT_INTERVAL_MS 10000
-#define SYNC_RESPONSE_SLOT_MS 3
-#define HEARTBEAT_PERIOD_MS 100
+#define SYNC_RESPONSE_SLOT_MS ESPNOW_SYNC_RESPONSE_SLOT_MS
+#define HEARTBEAT_PERIOD_MS ESPNOW_HEARTBEAT_PERIOD_MS
 #define TX_CALLBACK_TIMEOUT_MS 200
+#define TEST_RETX_CACHE_SIZE (ESPNOW_RETX_CACHE_SIZE * ESPNOW_TEST_LOAD_MULTIPLIER)
 
 static const uint8_t broadcast_mac[6] = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff
@@ -100,7 +109,7 @@ static QueueHandle_t retransmit_request_queue;
 static SemaphoreHandle_t send_mutex;
 static SemaphoreHandle_t retransmit_cache_mutex;
 static esp_timer_handle_t sample_timer;
-static retransmit_cache_entry_t retransmit_cache[ESPNOW_RETX_CACHE_SIZE];
+static retransmit_cache_entry_t retransmit_cache[TEST_RETX_CACHE_SIZE];
 static uint32_t retransmit_cache_next;
 
 static uint32_t data_packet_sequence;
@@ -157,7 +166,7 @@ static void cache_imu_packet(const uint8_t *data, size_t length)
 
     retransmit_cache_entry_t *entry =
         &retransmit_cache[
-            retransmit_cache_next++ % ESPNOW_RETX_CACHE_SIZE
+            retransmit_cache_next++ % TEST_RETX_CACHE_SIZE
         ];
     entry->valid = false;
     entry->length = (uint16_t)length;
@@ -182,7 +191,7 @@ static bool find_cached_imu_packet(
     }
 
     bool found = false;
-    for (size_t i = 0; i < ESPNOW_RETX_CACHE_SIZE; i++) {
+    for (size_t i = 0; i < TEST_RETX_CACHE_SIZE; i++) {
         const retransmit_cache_entry_t *entry = &retransmit_cache[i];
         if (entry->valid && entry->packet.packet_seq == packet_seq) {
             *packet_out = entry->packet;
@@ -678,6 +687,7 @@ static void init_wifi(void)
     ESP_ERROR_CHECK(esp_wifi_init(&wifi_config));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_wifi_set_channel(
         ESPNOW_PROTOCOL_CHANNEL,
         WIFI_SECOND_CHAN_NONE
@@ -704,12 +714,16 @@ void app_main(void)
     ESP_LOGI(
         TAG,
         "NODE_TEST_START,node=%u,channel=%u,sample_rate_hz=%u"
-        ",samples_per_packet=%u,imu=none,retx_cache=%u",
+        ",samples_per_packet=%u,imu=none,retx_cache=%u"
+        ",base_rate_hz=%u,load_multiplier=%u,phy_mbps=%u",
         (unsigned)ESPNOW_NODE_ID,
         (unsigned)ESPNOW_PROTOCOL_CHANNEL,
         (unsigned)SAMPLE_RATE_HZ,
         (unsigned)SAMPLES_PER_PACKET,
-        (unsigned)ESPNOW_RETX_CACHE_SIZE
+        (unsigned)TEST_RETX_CACHE_SIZE,
+        (unsigned)ESPNOW_IMU_RATE_HZ,
+        (unsigned)ESPNOW_TEST_LOAD_MULTIPLIER,
+        (unsigned)ESPNOW_PHY_RATE_MBPS
     );
 
     sample_queue = xQueueCreate(
@@ -744,6 +758,7 @@ void app_main(void)
     peer.ifidx = WIFI_IF_STA;
     peer.encrypt = false;
     ESP_ERROR_CHECK(esp_now_add_peer(&peer));
+    ESP_ERROR_CHECK(espnow_configure_peer_rate(broadcast_mac));
 
     ESP_ERROR_CHECK(esp_now_register_send_cb(on_data_sent));
     ESP_ERROR_CHECK(esp_now_register_recv_cb(on_data_received));
