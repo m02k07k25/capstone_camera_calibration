@@ -127,7 +127,7 @@ OpenCV의 공식 설명: [ChArUco 검출](https://docs.opencv.org/4.11.0/df/d4a/
 
 이번 촬영에서 보정부터 이어서 하려면 `record --calibrate --duration 60`을 사용합니다.
 
-기본은 8개 노드가 준비된 뒤 녹화를 시작합니다. `--required-nodes N`으로 시작/유지에 필요한 유효 노드 수를 1~8 사이에서 지정할 수 있습니다. 노드는 센서 시각과 PC↔게이트웨이 시계 동기화가 유효해야 셉니다. `--duration`은 **준비 완료 이후**의 길이입니다. 펌웨어 센서 시계 보정에 최소 약 15초가 걸리며 기본 준비 제한 시간은 60초입니다. `--duration`을 생략하면 `Q`/`ESC` 또는 `Ctrl+C`까지 수집합니다. `--no-preview`로 화면 표시를 끌 수 있습니다.
+기본은 8개 노드가 준비된 뒤 녹화를 시작합니다. `--required-nodes N`으로 시작/유지에 필요한 유효 노드 수를 1~8 사이에서 지정할 수 있습니다. 노드는 센서 시각과 PC↔게이트웨이 시계 동기화가 유효해야 셉니다. 시각이 무효인 샘플이 잠깐 섞여도 `gateway.invalid_grace_seconds`(기본 1초)보다 길게 이어질 때만 노드를 잃은 것으로 판단합니다. 무효 샘플은 `imu_raw.csv`에 `sample_time_valid=0`으로 남습니다. `--duration`은 **준비 완료 이후**의 길이입니다. 펌웨어 센서 시계 보정에 최소 약 15초가 걸리며 기본 준비 제한 시간은 60초입니다. `--duration`을 생략하면 `Q`/`ESC` 또는 `Ctrl+C`까지 수집합니다. `--no-preview`로 화면 표시를 끌 수 있습니다.
 
 ### 임시 단일 카메라 수집
 
@@ -145,7 +145,7 @@ OpenCV의 공식 설명: [ChArUco 검출](https://docs.opencv.org/4.11.0/df/d4a/
 
 ```text
 data/sessions/session_<UTC 시각>/
-  session.json                설정, 사람/동작, 시작·종료 시각, 코드 해시, 통계/오류
+  session.json                설정, 보정 파라미터 사본, 사람/동작, 시작·종료 시각, 코드 해시, 통계/오류
   camera_a.avi                카메라 A 원본 해상도 MJPG 영상
   camera_b.avi                스테레오 모드에서만 저장되는 카메라 B 영상
   camera_a_frames.csv         영상 프레임 인덱스, grab 전후·retrieve 완료 시각
@@ -154,8 +154,12 @@ data/sessions/session_<UTC 시각>/
   clock_sync.csv              PC_SYNC 왕복 시각과 채택/거부 여부·시계 모델
   gateway_raw.log             수신한 시리얼 바이트 그대로
   gateway_health.jsonl        펌웨어 GATEWAY_HEALTH/NODE_HEALTH 구조화 기록
-  calibration/                스테레오 모드에서 사용한 보정 파일과 해시 (단일 카메라 모드 제외)
+  calibration.json            스테레오 보정 전체 파라미터(내부·왜곡·R/T·투영, RMS, mm 단위) 사본
+  calibration_stereo.npz      process가 쓰는 스테레오 보정 사본 (calibration/stereo.npz와 동일)
+  calibration/                스테레오 모드에서 사용한 보정 원본 6개와 해시 (단일 카메라 모드 제외)
 ```
+
+스테레오 보정은 `calibration/`, 영상 옆의 `calibration.json`·`calibration_stereo.npz`, `session.json`의 `calibration`에 일부러 중복 저장합니다. 위 파일은 전부 분석에 필요한 한 세트이므로, 공유할 때는 파일을 골라 올리지 말고 세션 폴더를 통째로 압축해 보내세요. `process`는 `calibration/`이 없으면 영상 옆 사본을 해시 확인 후 사용합니다.
 
 MJPG AVI는 손실 압축입니다. 프레임별 CSV의 `video_frame_index`가 해당 영상의 0부터 시작하는 인덱스입니다. AVI 재생 FPS나 프레임 번호로 촬영 시각을 역산하지 마세요. 호스트가 관측한 프레임만 셀 수 있으며 카메라 내부·USB 단계에서 이미 유실된 노출을 모두 검출할 수는 없습니다. 스테레오 모드에서 두 1080p 영상과 IMU를 함께 기록할 디스크 여유 공간/처리량을 확인하세요.
 
@@ -164,6 +168,8 @@ MJPG AVI는 손실 압축입니다. 프레임별 CSV의 `video_frame_index`가 �
 시계 모델은 PC 요청 전송·응답 수신 시각과 보드 요청 수신·응답 전송 시각으로 왕복 지연을 계산하고, 낮은 지연의 관측을 이용합니다. 충분한 시간 구간이 모이면 시계 속도 차이도 추정합니다. `sample_host_estimate_ns`는 재현 가능한 **온라인 추정값**입니다. 모든 원래 시각을 보존하므로 후처리에서 재계산할 수 있습니다. 이 값은 통신 지연 대칭을 가정하며 카메라의 실제 노출 시각이나 하드웨어 동기화를 보장하지 않습니다.
 
 `session.json`의 `quality_flags`, 노드별 gap과 `gateway_health.jsonl`의 FIFO/큐 누락을 함께 검사합니다. 알려진 누락이 있으면 상태는 `complete_with_gaps`입니다. 펌웨어 진단은 10초 구간 단위여서 녹화 시작과 겹치는 구간의 문제도 표시될 수 있습니다. 상태가 `complete`여도 실제 장치의 모든 노출·샘플 보존을 입증한 것은 아닙니다.
+
+`session.json`의 `imu_nodes`에는 노드별 펌웨어 빌드와 IMU 측정 범위(`fw_build`, `gyro_fs_dps`, `accel_fs_g`)가 저장됩니다. V4 노드 펌웨어가 heartbeat로 보고한 값이며, raw 값을 물리 단위로 바꿀 때 이 값을 씁니다. 측정 범위가 보고되지 않거나(V3 이하 펌웨어), 노드끼리 펌웨어가 다르거나, `nodes.N.mount`가 비어 있으면 `warnings`에 기록하고 수집 종료 시 출력합니다. 상태값에는 영향을 주지 않습니다.
 
 ## 5. 저장한 영상에서 YOLO 3D 복원
 

@@ -149,3 +149,46 @@ def snapshot_calibration(destination: Path, manifest: dict, paths: dict[str, Pat
     for name, source in paths.items():
         shutil.copyfile(source, destination / name)
     write_json(destination / "manifest.json", manifest)
+
+
+# Redundant copies kept directly beside the videos and imu_raw.csv, so the session
+# folder stays usable for 3D processing even if the calibration/ subfolder is lost.
+FLAT_STEREO = "calibration_stereo.npz"
+FLAT_SUMMARY = "calibration.json"
+STEREO_ARRAYS = ("camera_matrix_a", "dist_coeffs_a", "camera_matrix_b", "dist_coeffs_b", "rotation", "translation",
+                 "essential", "fundamental", "rectification_a", "rectification_b", "projection_a", "projection_b",
+                 "disparity_to_depth")
+
+
+def _plain(array) -> list:
+    array = np.asarray(array, dtype=np.float64)
+    return np.where(np.isfinite(array), array, None).tolist()
+
+
+def calibration_summary(manifest: dict, paths: dict[str, Path]) -> dict:
+    """Every stereo parameter as plain JSON (lengths in mm), readable without NumPy."""
+    with np.load(paths["stereo.npz"], allow_pickle=False) as data:
+        arrays = {key: data[key] for key in STEREO_ARRAYS if key in data.files}
+        stereo_rms = float(np.asarray(data["rms_error"]).reshape(-1)[0])
+    cameras = {}
+    for name in ("a", "b"):
+        mono = json.loads(paths[f"camera_{name}.json"].read_text(encoding="utf-8"))
+        cameras[name] = {"index": manifest["camera_indices"][name],
+                         "camera_matrix": _plain(arrays.pop(f"camera_matrix_{name}")),
+                         "dist_coeffs": _plain(np.ravel(arrays.pop(f"dist_coeffs_{name}"))),
+                         "rms_reprojection_error_px": mono["rms_reprojection_error"]}
+    stereo = {key: _plain(value) for key, value in arrays.items()}
+    stereo.update(rms_stereo_error_px=stereo_rms, baseline_mm=float(np.linalg.norm(arrays["translation"])))
+    return {"schema_version": 1, "type": manifest["type"], "created_utc": manifest.get("created_utc"),
+            "board": manifest["board"], "image_size": manifest["image_size"], "backend": manifest["backend"],
+            "length_unit": "mm", "convention": "OpenCV stereoCalibrate: X_b = rotation @ X_a + translation",
+            "cameras": cameras, "stereo": stereo,
+            "source_sha256": {name: entry["sha256"] for name, entry in manifest["files"].items()}}
+
+
+def write_flat_calibration(session: Path, manifest: dict, paths: dict[str, Path]) -> dict:
+    """Duplicate the stereo calibration next to the recordings and return its JSON summary."""
+    shutil.copyfile(paths["stereo.npz"], session / FLAT_STEREO)
+    summary = calibration_summary(manifest, paths)
+    write_json(session / FLAT_SUMMARY, summary)
+    return summary

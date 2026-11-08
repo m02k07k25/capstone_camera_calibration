@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .calibrate import digest, unique_directory
+from .calibrate import FLAT_STEREO, FLAT_SUMMARY, digest, unique_directory
 from config.settings import write_json
 
 
@@ -73,6 +73,22 @@ class VideoReader:
         return image
 
 
+def session_calibration(session: Path, metadata: dict) -> Path:
+    """Stereo calibration saved with the session: calibration/ snapshot, else the flat copy beside the videos."""
+    nested = session / "calibration" / "stereo.npz"
+    if nested.is_file():
+        manifest = json.loads((session / "calibration" / "manifest.json").read_text(encoding="utf-8"))
+        path, expected = nested, manifest["files"]["stereo.npz"]["sha256"]
+    elif (session / FLAT_STEREO).is_file():
+        summary = metadata.get("calibration") or json.loads((session / FLAT_SUMMARY).read_text(encoding="utf-8"))
+        path, expected = session / FLAT_STEREO, summary["source_sha256"]["stereo.npz"]
+    else:
+        raise ValueError(f"세션에 스테레오 보정 파일이 없습니다: calibration/stereo.npz 또는 {FLAT_STEREO}")
+    if digest(path) != expected:
+        raise ValueError("세션에 보존된 스테레오 보정 파일의 해시가 다릅니다.")
+    return path
+
+
 def process(session, model_path, device="auto", max_pair_gap_ms=20.0, limit=0):
     session = Path(session).resolve()
     metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
@@ -82,10 +98,7 @@ def process(session, model_path, device="auto", max_pair_gap_ms=20.0, limit=0):
     b = frame_rows(session / "camera_b_frames.csv")
     if not a or not b:
         raise ValueError("두 카메라에 저장된 프레임이 필요합니다.")
-    calibration_path = session / "calibration" / "stereo.npz"
-    manifest = json.loads((session / "calibration" / "manifest.json").read_text(encoding="utf-8"))
-    if digest(calibration_path) != manifest["files"]["stereo.npz"]["sha256"]:
-        raise ValueError("세션에 보존된 스테레오 보정 파일의 해시가 다릅니다.")
+    calibration_path = session_calibration(session, metadata)
     from camera.stereo_pose import load_stereo_calibration
 
     calibration = load_stereo_calibration(calibration_path)

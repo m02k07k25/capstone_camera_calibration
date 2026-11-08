@@ -7,18 +7,20 @@ import csv
 import io
 import json
 from pathlib import Path
+import queue
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from collection.calibrate import calibrate, validate_calibration
+from collection.calibrate import calibrate, digest, validate_calibration
 from config.settings import default_config, load_config, write_json
-from collection.process import pair_frames, VideoReader
+from collection.process import pair_frames, session_calibration, VideoReader
 from collection.protocol import ClockModel, LineFramer, parse_data, parse_health
 from collection.record import record
 from tests.fakes import FakeCapture, FakeSerial
@@ -125,8 +127,35 @@ class CalibrationTests(unittest.TestCase):
 
 
 
+FAKE_K = np.array([[50., 0, 32], [0, 50., 24], [0, 0, 1]])
+V4_INFO = {"fw_build": 4, "gyro_fs_dps": 1000, "accel_fs_g": 8}
+
+
+def fake_calibration(root):
+    """Minimal active-calibration files with the keys written by camera.calibration."""
+    folder = root / "fake_calibration"
+    folder.mkdir(parents=True)
+    eye, projection = np.eye(3), np.hstack([FAKE_K, np.zeros((3, 1))])
+    np.savez_compressed(folder / "stereo.npz", camera_matrix_a=FAKE_K, dist_coeffs_a=np.zeros((1, 5)),
+                        camera_matrix_b=FAKE_K, dist_coeffs_b=np.zeros((1, 5)), image_size=np.int32([64, 48]),
+                        rms_error=np.array([0.3]), rotation=eye, translation=np.array([[-110.], [0.], [0.]]),
+                        essential=eye, fundamental=eye, rectification_a=eye, rectification_b=eye,
+                        projection_a=projection, projection_b=projection, disparity_to_depth=np.eye(4))
+    for name in ("a", "b"):
+        np.savez_compressed(folder / f"camera_{name}.npz", camera_matrix=FAKE_K, dist_coeffs=np.zeros((1, 5)))
+        (folder / f"camera_{name}.json").write_text(json.dumps({"rms_reprojection_error": 0.2}), encoding="utf-8")
+    (folder / "stereo.json").write_text(json.dumps({"rms_stereo_error": 0.3}), encoding="utf-8")
+    paths = {name: folder / name for name in
+             ("camera_a.npz", "camera_a.json", "camera_b.npz", "camera_b.json", "stereo.npz", "stereo.json")}
+    manifest = {"schema_version": 1, "type": "ChArUco", "board": default_config()["board"],
+                "camera_indices": {"a": 0, "b": 1}, "image_size": [64, 48], "backend": "dshow",
+                "created_utc": "2026-11-07T00:00:00+00:00",
+                "files": {name: {"path": name, "sha256": digest(path)} for name, path in paths.items()}}
+    return manifest, paths
+
+
 class RecordingTests(unittest.TestCase):
-    def run_fake(self, root, missing_node=False, slow_writer=False, fake_node_count=8, **record_options):
+    def run_fake(self, root, missing_node=False, slow_writer=False, fake_node_count=8, node_info=None, **record_options):
         config = default_config()
         config["cameras"].update(width=64, height=48, queue_frames=1 if slow_writer else 16)
         config["gateway"].update(sync_interval_seconds=0.025, warmup_timeout_seconds=0.4, stale_seconds=1)
@@ -146,9 +175,9 @@ class RecordingTests(unittest.TestCase):
             def release(self):
                 self.writer.release()
 
-        with patch("collection.record.validate_calibration", return_value=({}, {})), \
+        with patch("collection.record.validate_calibration", return_value=fake_calibration(root)), \
              patch("collection.record.open_camera", side_effect=lambda *args: (FakeCapture(), "fake")), \
-             patch("collection.record.open_serial", side_effect=lambda *_: FakeSerial(missing_node, fake_node_count)), \
+             patch("collection.record.open_serial", side_effect=lambda *_: FakeSerial(missing_node, fake_node_count, node_info)), \
              patch("collection.record.cv2.VideoWriter", SlowWriter if slow_writer else real_writer), \
              redirect_stdout(io.StringIO()):
             return record(config, root / "config" / "collection.json", duration=record_options.pop("duration", 0.16),
@@ -191,9 +220,21 @@ class RecordingTests(unittest.TestCase):
 
     def test_eight_nodes_two_videos_and_frame_timestamps(self):
         with tempfile.TemporaryDirectory() as directory:
-            session = self.run_fake(Path(directory))
+            session = self.run_fake(Path(directory), node_info={node: V4_INFO for node in range(1, 9)})
             metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["status"], "complete")
+            self.assertEqual(metadata["imu_nodes"], {str(node): V4_INFO for node in range(1, 9)})
+            # Only the empty nodes.N.mount of the default configuration is reported.
+            self.assertEqual(len(metadata["warnings"]), 1)
+            self.assertIn("mount", metadata["warnings"][0])
+            # The calibration sits in calibration/, beside the videos, and inside session.json.
+            summary = json.loads((session / "calibration.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["calibration"], summary)
+            self.assertEqual((session / "calibration_stereo.npz").read_bytes(),
+                             (session / "calibration" / "stereo.npz").read_bytes())
+            self.assertEqual(summary["cameras"]["a"]["camera_matrix"], FAKE_K.tolist())
+            self.assertAlmostEqual(summary["stereo"]["baseline_mm"], 110.0)
+            self.assertEqual(summary["stereo"]["projection_b"][0][0], 50.0)
             self.assertEqual(len(metadata["gateway"]["nodes"]), 8)
             self.assertTrue(all(n["record_samples"] > 0 for n in metadata["gateway"]["nodes"].values()))
             for name in ("a", "b"):
@@ -228,6 +269,8 @@ class RecordingTests(unittest.TestCase):
             self.assertTrue((session / "camera_a_frames.csv").is_file())
             self.assertFalse((session / "camera_b.avi").exists())
             self.assertFalse((session / "calibration").exists())
+            self.assertFalse((session / "calibration.json").exists())
+            self.assertIsNone(metadata["calibration"])
             recording = next(update for update in updates if update["phase"] == "recording")
             self.assertEqual(recording["required_nodes"], 2)
             self.assertEqual(set(recording["cameras"]), {"a"})
@@ -253,6 +296,81 @@ class RecordingTests(unittest.TestCase):
             metadata = json.loads(next((root / "data/sessions").glob("*/session.json")).read_text(encoding="utf-8"))
             self.assertEqual(metadata["status"], "failed")
             self.assertGreater(sum(c["queue_overflows"] for c in metadata["cameras"].values()), 0)
+
+
+class NodeSetupTests(unittest.TestCase):
+    def test_brief_invalid_sample_times_keep_node_ready_until_grace(self):
+        from collection.protocol import ClockEstimate
+        from collection.record import GatewayRecorder, IMU_FIELDS, ready_nodes
+        gateway = default_config()["gateway"]
+        base = 10 ** 12
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = GatewayRecorder(gateway, Path(directory), threading.Event(), threading.Event(), queue.Queue())
+            writer = csv.DictWriter(io.StringIO(), IMU_FIELDS)
+
+            def feed(seconds, valid):
+                received = base + round(seconds * 1e9)
+                recorder.clock = SimpleNamespace(estimate=ClockEstimate(1, 0, base, 1.0, 1000, 0, 3, received))
+                sensor_us = 5_000_000 if valid else -1
+                recorder._line(f"DATA,2,{round(seconds * 100)},1,1,1,{sensor_us},0,0,0,0,0,0", received, writer, None)
+                return ready_nodes(recorder.snapshot(), received, gateway["stale_seconds"])
+
+            self.assertEqual(feed(0.0, True), [2])
+            self.assertEqual(feed(0.1, False), [2])  # one bad clock anchor no longer drops the node
+            self.assertEqual(feed(0.9, False), [2])
+            self.assertEqual(feed(1.2, False), [])  # invalid for longer than the 1 s grace
+            self.assertEqual(feed(1.3, True), [2])
+            self.assertEqual(recorder.snapshot()["nodes"]["2"]["invalid_samples"], 3)
+
+    def test_unreported_or_mixed_firmware_is_warned(self):
+        from collection.record import imu_node_summary, setup_warnings
+        config = default_config()
+        config["nodes"]["1"]["mount"], config["nodes"]["2"]["mount"] = "left_upper_arm", "pelvis"
+        health = {"NODE_1": dict(V4_INFO, samples=10), "NODE_2": {"fw_build": 0, "gyro_fs_dps": 0, "accel_fs_g": 0}}
+        nodes = imu_node_summary(health, [3, 1, 2])
+        self.assertEqual(list(nodes), ["1", "2", "3"])
+        self.assertEqual(nodes["1"], V4_INFO)
+        self.assertEqual(nodes["3"], dict.fromkeys(V4_INFO))
+        warnings = setup_warnings(config, nodes)
+        self.assertEqual(len(warnings), 3)
+        self.assertIn("not reported by node 2, 3", warnings[0])
+        self.assertIn("different firmware", warnings[1])
+        self.assertIn("mount is empty for node 3", warnings[2])
+        self.assertEqual(setup_warnings(config, imu_node_summary(health, [1])), [])
+
+    def test_old_configuration_gets_invalid_grace_default(self):
+        from config.settings import validate_config
+        config = default_config()
+        del config["gateway"]["invalid_grace_seconds"]
+        self.assertEqual(validate_config(config)["gateway"]["invalid_grace_seconds"], 1.0)
+        config["gateway"]["invalid_grace_seconds"] = 0
+        with self.assertRaisesRegex(ValueError, "invalid_grace_seconds"):
+            validate_config(config)
+
+
+class SessionCalibrationTests(unittest.TestCase):
+    def test_processing_falls_back_to_flat_copy_and_checks_hash(self):
+        from collection.calibrate import snapshot_calibration, write_flat_calibration
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, paths = fake_calibration(root)
+            session = root / "session"
+            session.mkdir()
+            snapshot_calibration(session / "calibration", manifest, paths)
+            summary = write_flat_calibration(session, manifest, paths)
+            self.assertEqual(session_calibration(session, {}), session / "calibration" / "stereo.npz")
+            # A session shared without its calibration/ subfolder still processes from the flat copy.
+            for name in list((session / "calibration").iterdir()):
+                name.unlink()
+            (session / "calibration").rmdir()
+            self.assertEqual(session_calibration(session, {}), session / "calibration_stereo.npz")
+            self.assertEqual(session_calibration(session, {"calibration": summary}), session / "calibration_stereo.npz")
+            (session / "calibration_stereo.npz").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "해시"):
+                session_calibration(session, {})
+            (session / "calibration_stereo.npz").unlink()
+            with self.assertRaisesRegex(ValueError, "보정 파일이 없습니다"):
+                session_calibration(session, {})
 
 
 if __name__ == "__main__":

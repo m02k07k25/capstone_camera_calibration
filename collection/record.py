@@ -16,7 +16,7 @@ import cv2
 
 from camera.calibration.camera_io import configure_capture, open_camera, resize_preview, side_by_side
 from config.settings import resolve_path, write_json
-from .calibrate import snapshot_calibration, unique_directory, validate_calibration, digest
+from .calibrate import snapshot_calibration, unique_directory, validate_calibration, digest, write_flat_calibration
 from .protocol import ClockModel, DATA_FIELDS, LineFramer, parse_data, parse_health
 
 
@@ -168,7 +168,8 @@ class GatewayRecorder(threading.Thread):
         self.lock = threading.Lock()
         self.stats = Counter()
         self.nodes = {i: {"samples": 0, "record_samples": 0, "last_receive_ns": 0,
-                          "last_valid_ns": 0, "packet_gaps": 0, "record_packet_gaps": 0} for i in range(1, 9)}
+                          "last_valid_ns": 0, "invalid_since_ns": 0, "invalid_samples": 0,
+                          "packet_gaps": 0, "record_packet_gaps": 0} for i in range(1, 9)}
         self.health = {}
         self.health_at_start = {}
         self.last_sequences = {}
@@ -291,8 +292,19 @@ class GatewayRecorder(threading.Thread):
                 node["samples"] += 1
                 node["record_samples"] += int(phase == "record")
                 node["last_receive_ns"] = received
-                # A new invalid sample clears readiness, rather than reusing an old valid sample.
-                node["last_valid_ns"] = received if valid else 0
+                # Clear readiness only after a sustained invalid period. One invalid sample
+                # (a single bad clock anchor on one of eight nodes) used to abort the whole
+                # recording; the invalid samples themselves stay flagged in imu_raw.csv.
+                if valid:
+                    node["last_valid_ns"] = received
+                    node["invalid_since_ns"] = 0
+                else:
+                    node["invalid_samples"] += 1
+                    if not node["invalid_since_ns"]:
+                        node["invalid_since_ns"] = received
+                    grace_ns = self.config.get("invalid_grace_seconds", 1.0) * 1e9
+                    if received - node["invalid_since_ns"] > grace_ns:
+                        node["last_valid_ns"] = 0
                 seq = row["packet_seq"]
                 previous = self.last_sequences.get(row["node_id"])
                 if previous is not None and seq != previous:
@@ -327,6 +339,34 @@ class GatewayRecorder(threading.Thread):
 def ready_nodes(snapshot, now, stale_seconds):
     return [int(key) for key, value in snapshot["nodes"].items()
             if value["last_valid_ns"] > 0 and now - value["last_valid_ns"] < stale_seconds * 1e9]
+
+
+IMU_INFO_FIELDS = ("fw_build", "gyro_fs_dps", "accel_fs_g")
+
+
+def imu_node_summary(health: dict, node_ids) -> dict:
+    """Firmware build and IMU full scale per node from the latest gateway NODE_HEALTH.
+
+    V4 node firmware reports them in its heartbeat; 0 or None means not reported.
+    """
+    return {str(node_id): {key: health.get(f"NODE_{node_id}", {}).get(key) for key in IMU_INFO_FIELDS}
+            for node_id in sorted(node_ids)}
+
+
+def setup_warnings(config: dict, imu_nodes: dict) -> list[str]:
+    warnings = []
+    unknown = [node for node, info in imu_nodes.items() if not info["gyro_fs_dps"] or not info["accel_fs_g"]]
+    if unknown:
+        warnings.append(f"IMU full scale not reported by node {', '.join(unknown)} "
+                        "(firmware before V4 or no NODE_HEALTH yet); confirm the raw-to-SI scale")
+    if len({tuple(info.values()) for info in imu_nodes.values()}) > 1:
+        detail = ", ".join(f"{node}: build {info['fw_build']} / {info['gyro_fs_dps']} dps / {info['accel_fs_g']} g"
+                           for node, info in imu_nodes.items())
+        warnings.append(f"Nodes run different firmware builds or IMU full scales ({detail})")
+    unmounted = [node for node in imu_nodes if not config["nodes"].get(node, {}).get("mount")]
+    if unmounted:
+        warnings.append(f"nodes.N.mount is empty for node {', '.join(unmounted)}; record the body segment of each node")
+    return warnings
 
 
 def source_metadata():
@@ -372,14 +412,18 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
     except ImportError as exc:
         raise RuntimeError("먼저 python -m pip install -r environment/requirements-collect.txt를 실행하세요.") from exc
     session = unique_directory(resolve_path(config_path, config["output_directory"]), "session")
+    calibration = None
     if manifest is not None:
         snapshot_calibration(session / "calibration", manifest, paths)
+        # Kept three times on purpose: calibration/, flat files beside the videos, and session.json.
+        calibration = write_flat_calibration(session, manifest, paths)
     recording, stopping, errors = threading.Event(), threading.Event(), queue.Queue()
     cameras = [CameraRecorder(name, config["cameras"], session, recording, stopping, errors)
                for name in camera_names]
     gateway = GatewayRecorder(config["gateway"], session, recording, stopping, errors)
     metadata = {"schema_version": 1, "session_id": session.name, "status": "preparing",
                 "created_utc": datetime.now(timezone.utc).isoformat(), "config": config,
+                "calibration": calibration,
                 "subject_id": subject_id, "action": action, "source": source_metadata(),
                 "camera_mode": "single" if single_camera else "stereo",
                 "camera_names": list(camera_names), "required_node_count": required_nodes,
@@ -483,6 +527,10 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
                 except Exception as exc:
                     messages.append(str(exc))
         gateway_summary = gateway.snapshot()
+        node_ids = metadata["active_node_ids_at_start"] or [
+            int(key) for key, value in gateway_summary["nodes"].items() if value["samples"]]
+        imu_nodes = imu_node_summary(gateway_summary["health_last"], node_ids)
+        warnings = setup_warnings(config, imu_nodes)
         quality = []
         if any(n["record_packet_gaps"] for n in gateway_summary["nodes"].values()):
             quality.append("IMU packet gaps were observed during recording")
@@ -497,6 +545,7 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
         metadata.update(status=("complete_with_gaps" if quality else "complete") if finished and not messages else "failed" if messages else "cancelled",
                         stop_reason=stop_reason, errors=messages,
                         cameras={c.name: c.snapshot()[0] for c in cameras}, gateway=gateway_summary, quality_flags=quality,
+                        imu_nodes=imu_nodes, warnings=warnings,
                         finished_utc=datetime.now(timezone.utc).isoformat())
         if metadata["start_monotonic_ns"] is not None:
             elapsed = (metadata["stop_monotonic_ns"] - metadata["start_monotonic_ns"]) / 1e9
@@ -506,6 +555,8 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
             for value in metadata["cameras"].values():
                 value["written_rate_hz"] = value["written"] / elapsed if elapsed > 0 else None
         write_json(session / "session.json", metadata)
+        for warning in warnings:
+            print(f"경고: {warning}")
     if messages:
         raise RuntimeError(f"수집 중단: {'; '.join(messages)}. 원본과 상태는 {session}에 보존했습니다.")
     print(f"수집 종료 ({metadata['status']}): {session}")
