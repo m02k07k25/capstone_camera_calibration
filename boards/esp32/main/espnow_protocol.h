@@ -27,6 +27,21 @@ typedef struct __attribute__((packed)) {
     int64_t tx_time_us;
 } espnow_heartbeat_packet_t;
 
+/*
+ * Heartbeat v2: the same first 17 bytes plus the node's IMU configuration, so
+ * every recording stores the raw-to-SI scale instead of assuming chip defaults.
+ * The gateway accepts both lengths; v1 senders report 0 (unknown).
+ */
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint8_t node_id;
+    uint32_t sequence;
+    int64_t tx_time_us;
+    uint8_t firmware_build;
+    uint16_t gyro_fs_dps;
+    uint8_t accel_fs_g;
+} espnow_heartbeat_v2_packet_t;
+
 typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint32_t sequence;
@@ -76,6 +91,11 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(espnow_heartbeat_packet_t) == 17,
                "Heartbeat packet layout mismatch");
+_Static_assert(sizeof(espnow_heartbeat_v2_packet_t) == 21,
+               "Heartbeat v2 packet layout mismatch");
+_Static_assert(offsetof(espnow_heartbeat_v2_packet_t, tx_time_us) ==
+               offsetof(espnow_heartbeat_packet_t, tx_time_us),
+               "Heartbeat v2 must extend v1");
 _Static_assert(sizeof(espnow_sync_request_packet_t) == 16,
                "Sync request packet layout mismatch");
 _Static_assert(sizeof(espnow_sync_response_packet_t) == 33,

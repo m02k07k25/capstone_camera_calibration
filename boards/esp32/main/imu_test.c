@@ -26,6 +26,8 @@
 #define REG_CTRL1              0x10
 #define REG_CTRL2              0x11
 #define REG_CTRL3              0x12
+#define REG_CTRL6              0x15  /* gyro full scale, keep identical to espnow_node.c */
+#define REG_CTRL8              0x17  /* accel full scale */
 #define REG_FIFO_CTRL1         0x07
 #define REG_FIFO_CTRL2         0x08
 #define REG_FIFO_CTRL3         0x09
@@ -156,6 +158,8 @@ static esp_err_t fifo_configure(void)
         {REG_FUNCTIONS_ENABLE, 0x40},
         {REG_CTRL1, IMU_ODR_REGISTER_VALUE},
         {REG_CTRL2, IMU_ODR_REGISTER_VALUE},
+        {REG_CTRL6, 0x03},  /* +-1000 dps (35 mdps/LSB) */
+        {REG_CTRL8, 0x02},  /* +-8 g (0.244 mg/LSB) */
         {REG_FIFO_CTRL1, FIFO_WATERMARK_WORDS},
         {REG_FIFO_CTRL2, 0x00},
         {REG_FIFO_CTRL3, IMU_FIFO_BDR_REGISTER_VALUE},

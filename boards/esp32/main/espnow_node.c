@@ -50,7 +50,7 @@ static const uint8_t broadcast_mac[6] = {
  * Heartbeat packet
  * ========================= */
 
-typedef espnow_heartbeat_packet_t heartbeat_packet_t;
+typedef espnow_heartbeat_v2_packet_t heartbeat_packet_t;
 typedef espnow_sync_request_packet_t sync_request_packet_t;
 typedef espnow_sync_response_packet_t sync_response_packet_t;
 typedef espnow_retransmit_request_packet_t retransmit_request_packet_t;
@@ -60,7 +60,17 @@ typedef espnow_imu_data_packet_t imu_data_packet_t;
 typedef struct {
     sync_request_packet_t request;
     int64_t t1_us;
+    uint8_t src_mac[6];
 } sync_request_item_t;
+
+/*
+ * Data/heartbeat/sync responses go unicast to the gateway once its MAC is known
+ * (learned from the first SYNC request). Unicast frames are ACKed and retried by
+ * the Wi-Fi MAC; broadcast frames are not, so with 8 transmitters every collision
+ * was a lost packet. Other nodes also stop waking up for each other's data frames.
+ */
+static uint8_t gateway_mac[6];
+static volatile bool gateway_mac_known = false;
 
 static SemaphoreHandle_t espnow_send_mutex;
 static uint32_t imu_data_packet_sequence;
@@ -153,6 +163,19 @@ static int64_t espnow_pending_start_us;
 #define REG_CTRL1              0x10
 #define REG_CTRL2              0x11
 #define REG_CTRL3              0x12
+#define REG_CTRL6              0x15  /* FS_G[3:0]: 0000=125, 0001=250, 0010=500, 0011=1000, 0100=2000 dps */
+#define REG_CTRL8              0x17  /* FS_XL[1:0]: 00=2g, 01=4g, 10=8g, 11=16g */
+/* Chip defaults (never written before) were +-125 dps / +-2 g: the slow arm raises
+ * in the 2026-11-05 session already peaked at 105 dps. Verify against the
+ * LSM6DSV16X datasheet CTRL6/CTRL8 tables before flashing. */
+#define IMU_CTRL6_FS_G_1000DPS 0x03
+#define IMU_CTRL8_FS_XL_8G     0x02
+/* Reported in heartbeat v2 and stored in every session; keep equal to the register values above. */
+#define IMU_GYRO_FS_DPS        1000
+#define IMU_ACCEL_FS_G         8
+/* Bump together with the NODE_START build string. */
+#define NODE_FIRMWARE_BUILD    4
+#define ANCHOR_MAX_READ_US     400
 #define REG_FIFO_CTRL1         0x07
 #define REG_FIFO_CTRL2         0x08
 #define REG_FIFO_CTRL3         0x09
@@ -422,7 +445,7 @@ static esp_err_t espnow_send_serialized(
     espnow_send_pending = true;
 
     esp_err_t err = esp_now_send(
-        broadcast_mac,
+        gateway_mac_known ? gateway_mac : broadcast_mac,
         data,
         data_len
     );
@@ -612,8 +635,6 @@ static void on_data_received(
     int data_len
 )
 {
-    (void)recv_info;
-
     if (data == NULL || data_len <= 0) {
         return;
     }
@@ -653,6 +674,9 @@ static void on_data_received(
         .request = request,
         .t1_us = t1_us
     };
+    if (recv_info != NULL) {
+        memcpy(item.src_mac, recv_info->src_addr, sizeof(item.src_mac));
+    }
 
     if (xQueueSend(sync_request_queue, &item, 0) != pdTRUE) {
         ESP_LOGW(TAG, "SYNC request queue full");
@@ -713,6 +737,28 @@ static void sync_response_task(void *arg)
                 &item,
                 portMAX_DELAY
             ) == pdTRUE) {
+
+            /* Learn the gateway MAC once, in task context (not in the Wi-Fi
+             * callback), and switch all later sends to unicast. */
+            static const uint8_t zero_mac[6] = {0};
+            if (!gateway_mac_known && memcmp(item.src_mac, zero_mac, 6) != 0) {
+                esp_now_peer_info_t gw = {0};
+                memcpy(gw.peer_addr, item.src_mac, 6);
+                gw.channel = ESPNOW_CHANNEL;
+                gw.ifidx = WIFI_IF_STA;
+                gw.encrypt = false;
+                esp_err_t peer_err = esp_now_add_peer(&gw);
+                if (peer_err == ESP_OK || peer_err == ESP_ERR_ESPNOW_EXIST) {
+                    espnow_configure_peer_rate(item.src_mac);
+                    memcpy(gateway_mac, item.src_mac, 6);
+                    gateway_mac_known = true;
+                    ESP_LOGI(TAG, "GATEWAY_PEER,mac=%02X:%02X:%02X:%02X:%02X:%02X,unicast=1",
+                             gateway_mac[0], gateway_mac[1], gateway_mac[2],
+                             gateway_mac[3], gateway_mac[4], gateway_mac[5]);
+                } else {
+                    ESP_LOGW(TAG, "GATEWAY_PEER add failed: %s", esp_err_to_name(peer_err));
+                }
+            }
 
             /* Independent node slots avoid eight immediate broadcast replies.
              * t1 is captured before this delay and t2 after the send lock. */
@@ -878,6 +924,15 @@ static esp_err_t read_sensor_timestamp_anchor(
         return err;
     }
 
+    /* A read preempted by the Wi-Fi task makes the midpoint wrong by up to half
+     * the stall. One such anchor pushed the gateway's clock-fit residual over
+     * 1 ms and invalidated the node's sample times for ~32 s (until the outlier
+     * left the 32-point history), which the PC treats as "node lost". A normal
+     * 4-byte I2C read at 400 kHz takes ~150 us. */
+    if (after_us - before_us > ANCHOR_MAX_READ_US) {
+        return ESP_ERR_TIMEOUT;
+    }
+
     *sensor_ticks =
         read_uint32_le(raw_timestamp);
 
@@ -959,6 +1014,16 @@ static esp_err_t fifo_configure(void)
     }
 
     err = write_reg(REG_CTRL2, IMU_ODR_REGISTER_VALUE);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = write_reg(REG_CTRL6, IMU_CTRL6_FS_G_1000DPS);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = write_reg(REG_CTRL8, IMU_CTRL8_FS_XL_8G);
     if (err != ESP_OK) {
         return err;
     }
@@ -1324,8 +1389,12 @@ void app_main(void)
 {
     ESP_LOGI(
         TAG,
-        "NODE_START,build=BATCH_60HZ_V3,node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
+        "NODE_START,build=BATCH_60HZ_V4_UNICAST_FS1000_8G,fw_build=%u,gyro_fs_dps=%u,accel_fs_g=%u"
+        ",node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
         ",scl_gpio=%d,imu_addr=0x%02X,fifo_odr_hz=%u,phy_mbps=%u",
+        (unsigned)NODE_FIRMWARE_BUILD,
+        (unsigned)IMU_GYRO_FS_DPS,
+        (unsigned)IMU_ACCEL_FS_G,
         (unsigned)NODE_ID,
         (unsigned)ESPNOW_CHANNEL,
         (int)I2C_PORT,
@@ -1494,7 +1563,10 @@ void app_main(void)
             .magic = HEARTBEAT_MAGIC,
             .node_id = NODE_ID,
             .sequence = sequence++,
-            .tx_time_us = 0
+            .tx_time_us = 0,
+            .firmware_build = NODE_FIRMWARE_BUILD,
+            .gyro_fs_dps = IMU_GYRO_FS_DPS,
+            .accel_fs_g = IMU_ACCEL_FS_G
         };
 
         esp_err_t send_err = espnow_send_serialized(

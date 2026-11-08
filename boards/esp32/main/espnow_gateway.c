@@ -76,6 +76,7 @@
 #endif
 
 typedef espnow_heartbeat_packet_t heartbeat_packet_t;
+typedef espnow_heartbeat_v2_packet_t heartbeat_v2_packet_t;
 typedef espnow_sync_request_packet_t sync_request_packet_t;
 typedef espnow_sync_response_packet_t sync_response_packet_t;
 typedef espnow_retransmit_request_packet_t retransmit_request_packet_t;
@@ -105,7 +106,7 @@ typedef struct {
     uint8_t source_mac[6];
     int8_t rssi;
     union {
-        heartbeat_packet_t heartbeat;
+        heartbeat_v2_packet_t heartbeat;  /* v1 heartbeats are stored with zeroed v2 fields */
         imu_data_packet_t imu_data;
         sync_response_packet_t sync_response;
     };
@@ -175,6 +176,9 @@ typedef struct {
     uint32_t overflow_packets;
     uint32_t clock_resets;
     uint32_t clock_fit_rejections;
+    uint8_t firmware_build;   /* from heartbeat v2; 0 = older firmware */
+    uint16_t gyro_fs_dps;
+    uint8_t accel_fs_g;
 } node_runtime_t;
 
 typedef struct {
@@ -448,9 +452,11 @@ static void on_data_received(
         return;
     }
 
-    if (length == sizeof(heartbeat_packet_t)) {
-        heartbeat_packet_t packet;
-        memcpy(&packet, data, sizeof(packet));
+    if (length == sizeof(heartbeat_packet_t) ||
+        length == sizeof(heartbeat_v2_packet_t)) {
+        /* Older node firmware sends 17 bytes; its IMU fields stay 0 (unknown). */
+        heartbeat_v2_packet_t packet = {0};
+        memcpy(&packet, data, length);
 
         if (packet.magic != HEARTBEAT_MAGIC ||
             packet.node_id == 0 || packet.node_id > MAX_NODE_ID) {
@@ -833,7 +839,7 @@ static int64_t convert_sensor_ticks_to_gateway_us(
 }
 
 static void process_heartbeat(
-    const heartbeat_packet_t *packet,
+    const heartbeat_v2_packet_t *packet,
     int64_t rx_time_us
 )
 {
@@ -848,6 +854,10 @@ static void process_heartbeat(
         node->last_rx_us = rx_time_us;
     }
     node->heartbeats++;
+    /* Not reset per health window: the latest heartbeat tells which firmware runs. */
+    node->firmware_build = packet->firmware_build;
+    node->gyro_fs_dps = packet->gyro_fs_dps;
+    node->accel_fs_g = packet->accel_fs_g;
 
     if (node->have_last_heartbeat_seq) {
         const uint32_t expected = node->last_heartbeat_seq + 1;
@@ -1427,7 +1437,8 @@ static void print_health_summary(int64_t now_us, int64_t window_us)
             ",sensor_clock_valid=%u,tick_us=%.6f,clock_residual_us=%.1f"
             ",mac=%02X:%02X:%02X:%02X:%02X:%02X,rssi=%d"
             ",id_conflicts_total=%" PRIu32
-            ",conflicting_mac=%02X:%02X:%02X:%02X:%02X:%02X",
+            ",conflicting_mac=%02X:%02X:%02X:%02X:%02X:%02X"
+            ",fw_build=%u,gyro_fs_dps=%u,accel_fs_g=%u",
             (unsigned)node_id, link_state, window_us / 1000, rx_age_us / 1000,
             node->heartbeats, node->heartbeat_gap_events,
             node->sync_responses, node->invalid_sync_responses,
@@ -1453,7 +1464,9 @@ static void print_health_summary(int64_t now_us, int64_t window_us)
             (int)identity->rssi, identity->conflicts,
             identity->conflicting_mac[0], identity->conflicting_mac[1],
             identity->conflicting_mac[2], identity->conflicting_mac[3],
-            identity->conflicting_mac[4], identity->conflicting_mac[5]
+            identity->conflicting_mac[4], identity->conflicting_mac[5],
+            (unsigned)node->firmware_build, (unsigned)node->gyro_fs_dps,
+            (unsigned)node->accel_fs_g
         );
 
         node->heartbeats = 0;

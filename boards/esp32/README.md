@@ -54,8 +54,18 @@ ESP-IDF 5.5에서 `CONFIG_ESP_CONSOLE_UART_DEFAULT=y`를 선택하면 console ba
 - 노드 ID: 1~8 (`ESPNOW_NODE_ID` 빌드 옵션으로 지정)
 - IMU I2C: 포트 0, SDA GPIO 8, SCL GPIO 10, 주소 0x6B
 - IMU 가속도/자이로 및 FIFO 배치율: 기본 60 Hz (`ESPNOW_IMU_RATE_HZ=60|120`)
+- IMU 측정 범위: 자이로 ±1000 dps(CTRL6=0x03), 가속도 ±8 g(CTRL8=0x02). V3까지는 이 레지스터를 쓰지 않아 칩 기본값 ±125 dps / ±2 g였습니다.
 
 노드를 여러 대 사용할 때는 각 노드의 ID가 겹치지 않게 펌웨어를 설정하세요.
+
+## V4 노드 펌웨어 (2026-11)
+
+- 측정 범위를 위 값으로 설정합니다. raw 값 환산 계수가 V3와 다릅니다(자이로 35 mdps/LSB, 가속도 0.244 mg/LSB).
+- 첫 SYNC 요청에서 게이트웨이 MAC을 배운 뒤 데이터·heartbeat·SYNC 응답을 unicast로 보냅니다. unicast는 Wi-Fi MAC 계층에서 ACK·재전송되지만 broadcast는 충돌하면 그대로 유실됩니다.
+- 센서 시각 기준(anchor) I2C 읽기가 400µs를 넘으면 그 기준을 버립니다. 늦어진 읽기 하나가 게이트웨이 시계 보정을 흔들어 노드 시각이 수십 초 무효가 되던 문제를 막습니다.
+- heartbeat v2(21바이트)에 펌웨어 빌드 번호와 측정 범위를 싣고, 게이트웨이 `NODE_HEALTH`에 `fw_build`, `gyro_fs_dps`, `accel_fs_g`로 출력합니다. PC 수집 코드는 이 값을 `session.json`의 `imu_nodes`에 저장하고, 노드끼리 다르거나 값이 없으면 `warnings`에 남깁니다. V3 노드는 0(알 수 없음)으로 보입니다.
+
+**게이트웨이와 노드 8대를 모두 같은 버전으로 다시 플래시**하세요. 플래시 후 노드 부팅 로그의 `NODE_START`에서 `fw_build=4,gyro_fs_dps=1000,accel_fs_g=8`, 이어서 `GATEWAY_PEER,...,unicast=1`이 나오는지 확인합니다. 게이트웨이 `NODE_HEALTH`에서도 모든 노드가 `fw_build=4`인지 확인합니다.
 
 ## 패킷 누락 복구
 
