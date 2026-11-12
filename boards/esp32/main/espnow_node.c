@@ -70,6 +70,7 @@ typedef struct {
  * was a lost packet. Other nodes also stop waking up for each other's data frames.
  */
 static uint8_t gateway_mac[6];
+static uint32_t anchor_min_read_us;  /* fastest timestamp read so far; 0 = none yet */
 static volatile bool gateway_mac_known = false;
 
 static SemaphoreHandle_t espnow_send_mutex;
@@ -174,8 +175,9 @@ static int64_t espnow_pending_start_us;
 #define IMU_GYRO_FS_DPS        1000
 #define IMU_ACCEL_FS_G         8
 /* Bump together with the NODE_START build string. */
-#define NODE_FIRMWARE_BUILD    4
-#define ANCHOR_MAX_READ_US     400
+#define NODE_FIRMWARE_BUILD    5
+/* Anchor reads slower than the fastest one seen by more than this were preempted mid-read. */
+#define ANCHOR_MAX_EXTRA_US    300
 #define REG_FIFO_CTRL1         0x07
 #define REG_FIFO_CTRL2         0x08
 #define REG_FIFO_CTRL3         0x09
@@ -738,25 +740,35 @@ static void sync_response_task(void *arg)
                 portMAX_DELAY
             ) == pdTRUE) {
 
-            /* Learn the gateway MAC once, in task context (not in the Wi-Fi
-             * callback), and switch all later sends to unicast. */
+            /* Learn the gateway MAC in task context (not in the Wi-Fi callback) and
+             * switch all later sends to unicast. Follow the SYNC sender if it changes
+             * (gateway board swapped), otherwise every send would go to a MAC that no
+             * longer ACKs until the node is reset. The MAC is swapped under the send
+             * lock so a send never sees half an address. */
             static const uint8_t zero_mac[6] = {0};
-            if (!gateway_mac_known && memcmp(item.src_mac, zero_mac, 6) != 0) {
+            if (memcmp(item.src_mac, zero_mac, 6) != 0 &&
+                (!gateway_mac_known || memcmp(item.src_mac, gateway_mac, 6) != 0)) {
                 esp_now_peer_info_t gw = {0};
                 memcpy(gw.peer_addr, item.src_mac, 6);
                 gw.channel = ESPNOW_CHANNEL;
                 gw.ifidx = WIFI_IF_STA;
                 gw.encrypt = false;
                 esp_err_t peer_err = esp_now_add_peer(&gw);
-                if (peer_err == ESP_OK || peer_err == ESP_ERR_ESPNOW_EXIST) {
+                if (peer_err != ESP_OK && peer_err != ESP_ERR_ESPNOW_EXIST) {
+                    ESP_LOGW(TAG, "GATEWAY_PEER add failed: %s", esp_err_to_name(peer_err));
+                } else if (xSemaphoreTake(
+                               espnow_send_mutex,
+                               pdMS_TO_TICKS(ESPNOW_SEND_LOCK_WAIT_MS)
+                           ) == pdTRUE) {
                     espnow_configure_peer_rate(item.src_mac);
+                    const bool replaced = gateway_mac_known;
                     memcpy(gateway_mac, item.src_mac, 6);
                     gateway_mac_known = true;
-                    ESP_LOGI(TAG, "GATEWAY_PEER,mac=%02X:%02X:%02X:%02X:%02X:%02X,unicast=1",
-                             gateway_mac[0], gateway_mac[1], gateway_mac[2],
-                             gateway_mac[3], gateway_mac[4], gateway_mac[5]);
-                } else {
-                    ESP_LOGW(TAG, "GATEWAY_PEER add failed: %s", esp_err_to_name(peer_err));
+                    xSemaphoreGive(espnow_send_mutex);
+                    ESP_LOGI(TAG, "GATEWAY_PEER,mac=%02X:%02X:%02X:%02X:%02X:%02X,unicast=1,replaced=%u",
+                             item.src_mac[0], item.src_mac[1], item.src_mac[2],
+                             item.src_mac[3], item.src_mac[4], item.src_mac[5],
+                             replaced ? 1U : 0U);
                 }
             }
 
@@ -927,9 +939,15 @@ static esp_err_t read_sensor_timestamp_anchor(
     /* A read preempted by the Wi-Fi task makes the midpoint wrong by up to half
      * the stall. One such anchor pushed the gateway's clock-fit residual over
      * 1 ms and invalidated the node's sample times for ~32 s (until the outlier
-     * left the 32-point history), which the PC treats as "node lost". A normal
-     * 4-byte I2C read at 400 kHz takes ~150 us. */
-    if (after_us - before_us > ANCHOR_MAX_READ_US) {
+     * left the 32-point history), which the PC treats as "node lost".
+     * The normal duration depends on the bus speed (1 + 4 bytes at the 100 kHz
+     * used here take ~0.7 ms), so compare with the fastest read seen instead of
+     * a fixed limit: a fixed 400 us rejected every anchor at 100 kHz. */
+    const uint32_t read_us = (uint32_t)(after_us - before_us);
+    if (anchor_min_read_us == 0 || read_us < anchor_min_read_us) {
+        anchor_min_read_us = read_us;
+    }
+    if (read_us > anchor_min_read_us + ANCHOR_MAX_EXTRA_US) {
         return ESP_ERR_TIMEOUT;
     }
 
@@ -1389,7 +1407,7 @@ void app_main(void)
 {
     ESP_LOGI(
         TAG,
-        "NODE_START,build=BATCH_60HZ_V4_UNICAST_FS1000_8G,fw_build=%u,gyro_fs_dps=%u,accel_fs_g=%u"
+        "NODE_START,build=BATCH_60HZ_V5_UNICAST_FS1000_8G,fw_build=%u,gyro_fs_dps=%u,accel_fs_g=%u"
         ",node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
         ",scl_gpio=%d,imu_addr=0x%02X,fifo_odr_hz=%u,phy_mbps=%u",
         (unsigned)NODE_FIRMWARE_BUILD,
