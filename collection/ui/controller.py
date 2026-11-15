@@ -7,7 +7,7 @@ import queue
 import threading
 
 from ..calibrate import calibrate
-from ..preview import preview_cameras
+from ..preview import preview_devices
 from ..record import record
 from .demo import run_demo
 
@@ -70,8 +70,9 @@ class CollectionController:
                 if self.stop_event.is_set() and cancelled:
                     result["status"] = "cancelled"
             elif operation == "preview":
-                preview_cameras(config["cameras"], self.stop_event, self._publish,
-                                single_camera=options.get("single_camera", False))
+                preview_devices(config, config_path, self.stop_event, self._publish,
+                                single_camera=options.get("single_camera", False),
+                                required_nodes=options.get("required_nodes", 8))
             elif operation == "calibrate":
                 calibrate(config, config_path, preview=False, stop_event=self.stop_event,
                           finish_event=self.finish_event, on_progress=self._publish)

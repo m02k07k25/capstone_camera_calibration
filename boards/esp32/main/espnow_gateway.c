@@ -48,6 +48,7 @@
 #define HEALTH_REPORT_INTERVAL_US 10000000LL
 #define DEBUG_TRACE_INTERVAL_US 10000000LL
 #define NODE_STALE_TIMEOUT_US 1000000LL
+#define NODE_RESTART_CLOCK_BACKSTEP_US 1000000LL
 
 #define RX_KIND_HEARTBEAT 1
 #define RX_KIND_IMU_DATA  2
@@ -150,6 +151,11 @@ typedef struct {
     bool have_last_heartbeat_seq;
     uint32_t last_packet_seq;
     uint32_t last_heartbeat_seq;
+    int64_t last_heartbeat_tx_us;
+    bool restart_candidate;
+    uint32_t restart_candidate_seq;
+    int64_t restart_candidate_tx_us;
+    uint32_t restarts_total;
     int64_t last_rx_us;
     int64_t last_time_check_us;
     int64_t last_anchor_log_us;
@@ -838,6 +844,30 @@ static int64_t convert_sensor_ticks_to_gateway_us(
     return anchor_node_us + rounded_delta_us - node_gateway_offset_us;
 }
 
+/* Only the RX worker owns these states. Keep diagnostics/identity, but never
+ * join sample fragments, reorder entries or clock fits across node boots. */
+static void reset_node_session(uint8_t node_id)
+{
+    node_runtime_t *node = &node_runtime[node_id];
+    if (sample_assembly_is_partial(&node->sample)) {
+        node->partial_samples_discarded++;
+    }
+    reset_sample_assembly(&node->sample);
+    node->have_last_packet_seq = false;
+    node->last_packet_seq = 0;
+    node->have_last_heartbeat_seq = false;
+    node->restart_candidate = false;
+    node->last_time_check_us = 0;
+    node->last_anchor_log_us = 0;
+    node->last_sample_time_log_us = 0;
+    node->restarts_total++;
+    memset(&rx_reorder[node_id], 0, sizeof(rx_reorder[node_id]));
+    memset(&sync_states[node_id], 0, sizeof(sync_states[node_id]));
+    memset(&sensor_clocks[node_id], 0, sizeof(sensor_clocks[node_id]));
+    ESP_LOGW(TAG, "NODE_RESTART,node=%u,restarts_total=%" PRIu32,
+             (unsigned)node_id, node->restarts_total);
+}
+
 static void process_heartbeat(
     const heartbeat_v2_packet_t *packet,
     int64_t rx_time_us
@@ -860,6 +890,37 @@ static void process_heartbeat(
     node->accel_fs_g = packet->accel_fs_g;
 
     if (node->have_last_heartbeat_seq) {
+        const uint32_t step = packet->sequence - node->last_heartbeat_seq;
+        if (step == 0 || step >= 0x80000000u) {
+            /* A reboot rolls back BOTH sequence and node uptime. Require two
+             * advancing heartbeats below the previous uptime so one delayed
+             * heartbeat cannot reset a healthy stream. A sequence wrap with
+             * increasing uptime is ordinary forward progress. */
+            if (step != 0 && packet->tx_time_us >= 0 &&
+                node->last_heartbeat_tx_us > packet->tx_time_us &&
+                node->last_heartbeat_tx_us - packet->tx_time_us >
+                    NODE_RESTART_CLOCK_BACKSTEP_US) {
+                uint32_t candidate_step =
+                    packet->sequence - node->restart_candidate_seq;
+                if (node->restart_candidate && candidate_step > 0 &&
+                    candidate_step < 0x80000000u &&
+                    packet->tx_time_us > node->restart_candidate_tx_us) {
+                    reset_node_session(node_id);
+                } else {
+                    node->restart_candidate = true;
+                    node->restart_candidate_seq = packet->sequence;
+                    node->restart_candidate_tx_us = packet->tx_time_us;
+                    return;
+                }
+            } else {
+                return;
+            }
+        } else {
+            node->restart_candidate = false;
+        }
+    }
+
+    if (node->have_last_heartbeat_seq) {
         const uint32_t expected = node->last_heartbeat_seq + 1;
         if (packet->sequence != expected) {
             node->heartbeat_gap_events++;
@@ -867,6 +928,7 @@ static void process_heartbeat(
     }
 
     node->last_heartbeat_seq = packet->sequence;
+    node->last_heartbeat_tx_us = packet->tx_time_us;
     node->have_last_heartbeat_seq = true;
 }
 
@@ -1433,6 +1495,7 @@ static void print_health_summary(int64_t now_us, int64_t window_us)
             ",reorder_full_events=%" PRIu32
             ",overflow_packets=%" PRIu32 ",clock_resets=%" PRIu32
             ",clock_fit_rejects=%" PRIu32
+            ",restarts_total=%" PRIu32
             ",sync_valid=%u,offset_us=%" PRId64 ",best_rtt_us=%" PRId64
             ",sensor_clock_valid=%u,tick_us=%.6f,clock_residual_us=%.1f"
             ",mac=%02X:%02X:%02X:%02X:%02X:%02X,rssi=%d"
@@ -1455,6 +1518,7 @@ static void print_health_summary(int64_t now_us, int64_t window_us)
             node->reorder_full_events,
             node->overflow_packets, node->clock_resets,
             node->clock_fit_rejections,
+            node->restarts_total,
             sync->valid ? 1U : 0U,
             sync->selected_offset_us, sync->selected_rtt_us,
             sensor_clock->valid ? 1U : 0U,

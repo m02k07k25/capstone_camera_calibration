@@ -91,7 +91,7 @@ class DashboardView(tk.Frame):
         nodehead = tk.Frame(nodes, bg=WHITE)
         nodehead.pack(fill="x")
         label(nodehead, "IMU 노드", size=12, bold=True).pack(side="left")
-        self.sync_label = label(nodehead, "수집 준비 시 연결 · 시각 확인", color=MUTED, size=9)
+        self.sync_label = label(nodehead, "카메라 확인 시 IMU 연결 · 시각도 확인", color=MUTED, size=9)
         self.sync_label.pack(side="right")
         noderow = tk.Frame(nodes, bg=WHITE)
         noderow.pack(fill="x", pady=(12, 0))
@@ -197,18 +197,30 @@ class DashboardView(tk.Frame):
         required = payload.get("required_nodes", 8)
         self.metrics["imu"].configure(text=f"{len(ready)} / {required}", fg=TEAL if len(ready) >= required else INK)
         nodes = payload.get("gateway", {}).get("nodes", {})
+        stamp = time.monotonic_ns()
         for index, node in enumerate(self.node_labels):
             stats = nodes.get(str(index + 1), {})
-            gaps = stats.get("record_packet_gaps", 0)
+            gaps = stats.get("packet_gaps" if phase == "preview" else "record_packet_gaps", 0)
             connected = index + 1 in ready
-            node.configure(text=f"{index + 1:02}\n{'누락' if gaps else '동기화' if connected else '대기'}",
+            last = stats.get("last_receive_ns", 0)
+            receiving = last > 0 and stamp - last < config["gateway"]["stale_seconds"] * 1e9
+            state = '동기화' if connected else '동기화 중' if receiving else '수신 끊김' if last else '대기'
+            rate = payload.get("node_rates", {}).get(str(index + 1))
+            detail = f"\n{rate:.1f} Hz" if rate is not None else ""
+            if gaps:
+                detail += f"\n누락 {gaps} pkt"
+            node.configure(text=f"{index + 1:02}\n{state}{detail}",
                            bg="#FFF2DC" if gaps else PALE if connected else "#F1F4F7",
                            fg=AMBER if gaps else TEAL if connected else MUTED)
         clock = payload.get("gateway", {}).get("clock")
-        self.sync_label.configure(text=f"PC 시각 동기화 · 관측 {clock['points']}회" if clock else "수집 준비 시 연결 · 시각 확인")
+        gateway_error = payload.get("gateway_error")
+        self.sync_label.configure(text=gateway_error or (f"PC 시각 동기화 · 관측 {clock['points']}회" if clock else "IMU 연결 · 시각 동기화 대기"),
+                                  fg=AMBER if gateway_error else MUTED)
         elapsed = payload.get("elapsed", 0)
         self.timer.configure(text=f"{int(elapsed) // 60:02}:{int(elapsed) % 60:02}")
-        if phase == "warmup":
+        if phase == "preview":
+            self.hint.configure(text=gateway_error or f"카메라 · IMU 확인 중\n동기화 {len(ready)} / {required} · 영상 저장 없음")
+        elif phase == "warmup":
             self.hint.configure(text=f"동기화된 IMU {len(ready)} / {required}\n준비 {payload.get('warmup_elapsed', 0):.0f}초 / 제한 {config['gateway']['warmup_timeout_seconds']:g}초")
         elif phase == "recording":
             self.hint.configure(text="원본 영상과 IMU를 기록하고 있습니다." + ("\n데모 · 실제 파일은 저장하지 않습니다." if self.demo else ""))

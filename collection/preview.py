@@ -1,4 +1,4 @@
-"""Receive-only dual-camera preview with no recording or UI dependencies."""
+"""Camera and IMU preview with diagnostic logs, without video recording."""
 
 import queue
 import threading
@@ -60,3 +60,46 @@ def preview_cameras(config, stop_event, on_progress, *, single_camera=False):
             capture.release()
     if not failed.empty():
         raise failed.get()
+
+
+def preview_devices(config, config_path, stop_event, on_progress, *, single_camera=False,
+                    required_nodes=8):
+    """Preview cameras and IMU readiness; diagnostic logs only, no video session.
+
+    A missing/busy gateway remains visible as an error without hiding the camera
+    preview. Separate stop events allow camera checks even when serial fails.
+    """
+    from .calibrate import unique_directory
+    from .record import GatewayRecorder, ready_nodes
+    from config.settings import resolve_path
+
+    logs = unique_directory(resolve_path(config_path, config["output_directory"]).parent / "monitor", "preview")
+    gateway_stop, errors = threading.Event(), queue.Queue()
+    gateway = GatewayRecorder(config["gateway"], logs, threading.Event(), gateway_stop, errors)
+    gateway_error = ""
+    previous_time, previous_counts = time.monotonic(), {}
+    rates = {}
+
+    def progress(payload):
+        nonlocal gateway_error, previous_time, previous_counts, rates
+        while not errors.empty():
+            gateway_error = errors.get_nowait()
+        snapshot = gateway.snapshot()
+        current = time.monotonic()
+        if current - previous_time >= 1:
+            counts = {key: value["samples"] for key, value in snapshot["nodes"].items()}
+            rates = {key: max(0, count - previous_counts.get(key, 0)) / (current - previous_time)
+                     for key, count in counts.items()}
+            previous_counts, previous_time = counts, current
+        on_progress(dict(payload, gateway=snapshot, gateway_error=gateway_error,
+                         ready_nodes=ready_nodes(snapshot, time.monotonic_ns(), config["gateway"]["stale_seconds"]),
+                         required_nodes=required_nodes, node_rates=rates, diagnostic_directory=str(logs)))
+
+    gateway.start()
+    try:
+        preview_cameras(config["cameras"], stop_event, progress, single_camera=single_camera)
+    finally:
+        gateway_stop.set()
+        gateway.join(timeout=5)
+        if gateway.is_alive():
+            raise RuntimeError("IMU 미리보기 종료 지연: 포트 해제 전 다시 시작할 수 없습니다.")

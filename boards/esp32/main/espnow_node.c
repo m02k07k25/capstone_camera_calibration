@@ -23,6 +23,7 @@
 #include "espnow_protocol.h"
 #include "imu_config.h"
 #include "espnow_tuning.h"
+#include "espnow_packet_queue.h"
 
 #define TAG "ESPNOW_NODE"
 
@@ -77,6 +78,9 @@ static SemaphoreHandle_t espnow_send_mutex;
 static uint32_t imu_data_packet_sequence;
 static QueueHandle_t sync_request_queue;
 static QueueHandle_t retransmit_request_queue;
+static QueueHandle_t imu_tx_queue;
+#define IMU_TX_QUEUE_LENGTH 8
+#define IMU_TX_MAX_AGE_US 250000LL
 static SemaphoreHandle_t retransmit_cache_mutex;
 
 typedef struct {
@@ -116,6 +120,9 @@ typedef struct {
     uint32_t retransmit_packets_sent;
     uint32_t retransmit_packet_failures;
     uint32_t retransmit_cache_misses;
+    uint32_t imu_send_ok;
+    uint32_t imu_send_fail;
+    uint32_t imu_stale_drops;
     int64_t cb_max_us;
 } espnow_tx_stats_t;
 
@@ -129,14 +136,14 @@ typedef struct {
     uint32_t fifo_status_errors;
     uint32_t fifo_data_errors;
     uint32_t timestamp_anchor_errors;
-    uint32_t imu_packets_sent;
-    uint32_t imu_packet_send_failures;
+    uint32_t imu_packets_enqueued;
+    uint32_t imu_queue_drops;
+    uint32_t imu_queue_drop_words;
     uint16_t fifo_level_high_water;
     uint8_t last_unknown_tag;
     esp_err_t last_fifo_status_error;
     esp_err_t last_fifo_data_error;
     esp_err_t last_timestamp_anchor_error;
-    esp_err_t last_imu_send_error;
 } node_fifo_diagnostics_t;
 
 static QueueHandle_t espnow_send_done_queue;
@@ -175,7 +182,7 @@ static int64_t espnow_pending_start_us;
 #define IMU_GYRO_FS_DPS        1000
 #define IMU_ACCEL_FS_G         8
 /* Bump together with the NODE_START build string. */
-#define NODE_FIRMWARE_BUILD    5
+#define NODE_FIRMWARE_BUILD    6
 /* Anchor reads slower than the fastest one seen by more than this were preempted mid-read. */
 #define ANCHOR_MAX_EXTRA_US    300
 #define REG_FIFO_CTRL1         0x07
@@ -520,6 +527,8 @@ static void print_tx_summary(void)
         ",retx_packets_sent=%" PRIu32
         ",retx_packet_fail=%" PRIu32
         ",retx_cache_miss=%" PRIu32
+        ",imu_send_ok=%" PRIu32 ",imu_send_fail=%" PRIu32
+        ",imu_stale_drops=%" PRIu32
         ",cb_max_us=%" PRId64,
         (unsigned)NODE_ID,
         stats.api_ok,
@@ -540,6 +549,7 @@ static void print_tx_summary(void)
         stats.retransmit_packets_sent,
         stats.retransmit_packet_failures,
         stats.retransmit_cache_misses,
+        stats.imu_send_ok, stats.imu_send_fail, stats.imu_stale_drops,
         stats.cb_max_us
     );
 }
@@ -561,14 +571,14 @@ static esp_err_t read_sensor_timestamp_anchor(
     int64_t *node_time_us
 );
 
-static esp_err_t send_imu_data_packet(
+static void enqueue_fifo_packet(
     imu_data_packet_t *packet,
     node_fifo_diagnostics_t *diagnostics
 )
 {
     if (packet == NULL || diagnostics == NULL ||
         packet->word_count == 0) {
-        return ESP_ERR_INVALID_ARG;
+        return;
     }
 
     /*
@@ -604,30 +614,32 @@ static esp_err_t send_imu_data_packet(
         diagnostics->last_timestamp_anchor_error = anchor_err;
     }
 
-    size_t packet_len =
-        IMU_DATA_HEADER_SIZE +
-        ((size_t)packet->word_count *
-         sizeof(fifo_event_t));
-
-    return espnow_send_serialized(
-        (uint8_t *)packet,
-        packet_len,
-        offsetof(imu_data_packet_t, tx_time_us)
-    );
+    /* This field carries enqueue time until the TX task stamps submission time.
+     * Anchor I2C reads stay exclusively in the FIFO task. */
+    packet->tx_time_us = esp_timer_get_time();
+    if (espnow_queue_latest(imu_tx_queue, packet, &diagnostics->imu_queue_drops,
+                            &diagnostics->imu_queue_drop_words)) {
+        diagnostics->imu_packets_enqueued++;
+    }
 }
 
-static void send_fifo_packet(
-    imu_data_packet_t *packet,
-    node_fifo_diagnostics_t *diagnostics
-)
+static void imu_tx_task(void *arg)
 {
-    const esp_err_t err = send_imu_data_packet(packet, diagnostics);
-
-    if (err == ESP_OK) {
-        diagnostics->imu_packets_sent++;
-    } else {
-        diagnostics->imu_packet_send_failures++;
-        diagnostics->last_imu_send_error = err;
+    (void)arg;
+    imu_data_packet_t packet;
+    while (true) {
+        if (xQueueReceive(imu_tx_queue, &packet, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (esp_timer_get_time() - packet.tx_time_us > IMU_TX_MAX_AGE_US) {
+            tx_stat_increment(&espnow_tx_stats.imu_stale_drops);
+            continue;
+        }
+        size_t length = IMU_DATA_HEADER_SIZE + packet.word_count * sizeof(fifo_event_t);
+        esp_err_t err = espnow_send_serialized((uint8_t *)&packet, length,
+                                              offsetof(imu_data_packet_t, tx_time_us));
+        tx_stat_increment(err == ESP_OK ? &espnow_tx_stats.imu_send_ok
+                                        : &espnow_tx_stats.imu_send_fail);
     }
 }
 
@@ -1177,9 +1189,10 @@ static void log_fifo_health(
         ",fifo_status_errors=%" PRIu32
         ",fifo_data_errors=%" PRIu32
         ",anchor_read_errors=%" PRIu32
-        ",imu_packets=%" PRIu32 ",imu_send_failures=%" PRIu32
+        ",imu_enqueued=%" PRIu32 ",imu_queue_drops=%" PRIu32
+        ",imu_queue_drop_words=%" PRIu32
         ",last_status_error=%s,last_data_error=%s"
-        ",last_anchor_error=%s,last_imu_send_error=%s",
+        ",last_anchor_error=%s",
         (unsigned)NODE_ID,
         window_us / 1000,
         diagnostics->fifo_words,
@@ -1194,12 +1207,12 @@ static void log_fifo_health(
         diagnostics->fifo_status_errors,
         diagnostics->fifo_data_errors,
         diagnostics->timestamp_anchor_errors,
-        diagnostics->imu_packets_sent,
-        diagnostics->imu_packet_send_failures,
+        diagnostics->imu_packets_enqueued,
+        diagnostics->imu_queue_drops,
+        diagnostics->imu_queue_drop_words,
         esp_err_to_name(diagnostics->last_fifo_status_error),
         esp_err_to_name(diagnostics->last_fifo_data_error),
-        esp_err_to_name(diagnostics->last_timestamp_anchor_error),
-        esp_err_to_name(diagnostics->last_imu_send_error)
+        esp_err_to_name(diagnostics->last_timestamp_anchor_error)
     );
 }
 
@@ -1304,7 +1317,7 @@ static void fifo_poll_task(void *arg)
 
             if (tx_packet_active &&
                 tx_packet.word_count >= MAX_FIFO_EVENTS) {
-                send_fifo_packet(&tx_packet, &diagnostics);
+                enqueue_fifo_packet(&tx_packet, &diagnostics);
                 tx_packet_active = false;
             }
 
@@ -1384,7 +1397,7 @@ static void fifo_poll_task(void *arg)
             (tx_packet.word_count >= MAX_FIFO_EVENTS ||
              esp_timer_get_time() - packet_started_us >=
                 ESPNOW_IMU_BATCH_MAX_DELAY_US)) {
-            send_fifo_packet(&tx_packet, &diagnostics);
+            enqueue_fifo_packet(&tx_packet, &diagnostics);
             tx_packet_active = false;
         }
 
@@ -1407,7 +1420,7 @@ void app_main(void)
 {
     ESP_LOGI(
         TAG,
-        "NODE_START,build=BATCH_60HZ_V5_UNICAST_FS1000_8G,fw_build=%u,gyro_fs_dps=%u,accel_fs_g=%u"
+        "NODE_START,build=BATCH_60HZ_V6_QUEUED_TX,fw_build=%u,gyro_fs_dps=%u,accel_fs_g=%u"
         ",node=%u,channel=%u,i2c_port=%d,sda_gpio=%d"
         ",scl_gpio=%d,imu_addr=0x%02X,fifo_odr_hz=%u,phy_mbps=%u",
         (unsigned)NODE_FIRMWARE_BUILD,
@@ -1469,10 +1482,11 @@ void app_main(void)
         sizeof(retransmit_request_packet_t)
     );
     retransmit_cache_mutex = xSemaphoreCreateMutex();
+    imu_tx_queue = xQueueCreate(IMU_TX_QUEUE_LENGTH, sizeof(imu_data_packet_t));
 
     if (sync_request_queue == NULL ||
         retransmit_request_queue == NULL ||
-        retransmit_cache_mutex == NULL) {
+        retransmit_cache_mutex == NULL || imu_tx_queue == NULL) {
         ESP_LOGE(TAG, "SYNC or retransmit queue/cache creation failed");
         return;
     }
@@ -1559,6 +1573,11 @@ void app_main(void)
             esp_err_to_name(err)
         );
 
+        return;
+    }
+
+    if (xTaskCreate(imu_tx_task, "imu_tx", 4096, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "IMU TX task creation failed");
         return;
     }
 

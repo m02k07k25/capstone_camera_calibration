@@ -210,6 +210,8 @@ class CollectionApp:
             options = self.dashboard.recording_options() if operation == "record" else {}
             if operation == "preview":
                 options["single_camera"] = self.dashboard.single_camera.get()
+                from collection.cli import node_count
+                options["required_nodes"] = node_count(self.dashboard.required_nodes.get())
             if operation == "record" and not self.demo:
                 if not options.get("single_camera"):
                     validate_calibration(self.config, self.config_path)
@@ -221,7 +223,7 @@ class CollectionApp:
             self.show_page("dashboard")
             self.controller.start(operation, self.config, self.config_path, **options)
             messages = {
-                "preview": "카메라 미리보기를 시작합니다. IMU는 수집 준비 중 확인합니다.",
+                "preview": "카메라와 IMU를 확인합니다. 시각 동기화에는 최소 약 15초가 걸릴 수 있습니다.",
                 "calibrate": "보드를 양쪽 카메라에 보여 주세요. 자세를 다양하게 바꾸고 잠시 멈추세요.",
                 "record": "장치를 연결하고 시각 동기화를 준비합니다. 준비가 완료되면 자동으로 수집합니다.",
             }
