@@ -472,16 +472,19 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
                 started = True
                 print(f"동기화 준비 완료. 카메라 {len(cameras)}대 / 유효 IMU 노드 {len(nodes)}대 수집 시작. "
                       "Q/ESC 또는 Ctrl+C로 종료합니다.")
+            failure = None
             if not started and time.monotonic() - began > config["gateway"]["warmup_timeout_seconds"]:
-                raise RuntimeError(f"준비 시간 초과: 유효한 동기화 IMU {len(nodes)}/{required_nodes}대 {nodes}; "
-                                   "노드 ID/펌웨어/포트를 확인하세요.")
-            if started:
-                if len(nodes) < required_nodes or snapshot["gateway_epoch"] != initial_epoch:
-                    raise RuntimeError(f"수집 중 IMU 동기화/연결 유실: 현재 유효 노드 "
-                                       f"{len(nodes)}/{required_nodes}대 {nodes}")
-                if duration is not None and now - metadata["start_monotonic_ns"] >= duration * 1e9:
-                    stop_reason, finished = "duration", True
-                    break
+                failure = (f"준비 시간 초과: 유효한 동기화 IMU {len(nodes)}/{required_nodes}대 {nodes}; "
+                           "노드 ID/펌웨어/포트를 확인하세요.")
+            elif started and (len(nodes) < required_nodes or snapshot["gateway_epoch"] != initial_epoch):
+                failure = f"수집 중 IMU 동기화/연결 유실: 현재 유효 노드 {len(nodes)}/{required_nodes}대 {nodes}"
+            if failure is not None:
+                if on_progress is not None:
+                    on_progress({"phase": "imu_failure", "session": str(session), "ready_nodes": nodes})
+                raise RuntimeError(failure)
+            if started and duration is not None and now - metadata["start_monotonic_ns"] >= duration * 1e9:
+                stop_reason, finished = "duration", True
+                break
             if now >= next_status:
                 counts = ", ".join(f"{i}:{v['record_samples']}" for i, v in snapshot["nodes"].items())
                 print(f"{'REC' if started else '준비'} | 동기화 {len(nodes)}/{required_nodes} | IMU {counts}", flush=True)

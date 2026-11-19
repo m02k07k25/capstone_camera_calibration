@@ -296,11 +296,14 @@ class RecordingTests(unittest.TestCase):
     def test_missing_node_prevents_recording_and_keeps_diagnostics(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            progress = []
             with self.assertRaisesRegex(RuntimeError, "시간 초과"):
-                self.run_fake(root, missing_node=True)
+                self.run_fake(root, missing_node=True, on_progress=progress.append)
             metadata = json.loads(next((root / "data/sessions").glob("*/session.json")).read_text(encoding="utf-8"))
             self.assertEqual(metadata["status"], "failed")
             self.assertIsNone(metadata["start_monotonic_ns"])
+            self.assertEqual(progress[-1]["phase"], "imu_failure")
+            self.assertEqual(set(range(1, 9)) - set(progress[-1]["ready_nodes"]), {8})
 
     def test_slow_disk_stops_with_explicit_overflow(self):
         with tempfile.TemporaryDirectory() as directory:
