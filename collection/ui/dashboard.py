@@ -197,7 +197,7 @@ class DashboardView(tk.Frame):
         required = payload.get("required_nodes", 8)
         self.metrics["imu"].configure(text=f"{len(ready)} / {required}", fg=TEAL if len(ready) >= required else INK)
         nodes = payload.get("gateway", {}).get("nodes", {})
-        stamp = time.monotonic_ns()
+        stamp = time.perf_counter_ns()
         for index, node in enumerate(self.node_labels):
             stats = nodes.get(str(index + 1), {})
             gaps = stats.get("packet_gaps" if phase == "preview" else "record_packet_gaps", 0)
@@ -224,6 +224,8 @@ class DashboardView(tk.Frame):
             self.hint.configure(text=f"동기화된 IMU {len(ready)} / {required}\n준비 {payload.get('warmup_elapsed', 0):.0f}초 / 제한 {config['gateway']['warmup_timeout_seconds']:g}초")
         elif phase == "recording":
             self.hint.configure(text="원본 영상과 IMU를 기록하고 있습니다." + ("\n데모 · 실제 파일은 저장하지 않습니다." if self.demo else ""))
+            if payload.get("imu_loss_seconds", 0) > 0:
+                self.hint.configure(text=f"IMU 일시 누락 · 기록 계속 중\n{payload['imu_loss_seconds']:.1f}초 / 허용 {payload['loss_grace_seconds']:g}초")
             if self.active_duration:
                 self.progress["value"] = min(100, elapsed / self.active_duration * 100)
         elif phase == "calibration_capture":

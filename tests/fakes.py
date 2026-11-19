@@ -33,7 +33,7 @@ class FakeCapture:
 class FakeSerial:
     def __init__(self, missing_node=False, node_count=8, node_info=None):
         self.buffer = bytearray()
-        self.base = time.monotonic_ns()
+        self.base = time.perf_counter_ns()
         self.sequence = 0
         self.missing_node = missing_node
         self.node_count = node_count
@@ -41,7 +41,7 @@ class FakeSerial:
         self.node_info = node_info or {}
 
     def stamp(self):
-        return 2_000_000 + (time.monotonic_ns() - self.base) // 1000
+        return 2_000_000 + (time.perf_counter_ns() - self.base) // 1000
 
     @property
     def in_waiting(self):

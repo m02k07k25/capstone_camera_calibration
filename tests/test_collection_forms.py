@@ -107,7 +107,7 @@ class CollectionCLITests(unittest.TestCase):
         self.assertEqual(record.call_args.args[0]["gateway"]["port"], "COM9")
         self.assertEqual(record.call_args.kwargs,
                          {"duration": 5.0, "preview": False, "subject_id": "P02", "action": "rest",
-                          "single_camera": False, "required_nodes": 8})
+                          "single_camera": False, "required_nodes": 8, "imu_only": False})
 
     def test_cli_and_controller_import_without_gui_or_pose_dependencies(self):
         code = (

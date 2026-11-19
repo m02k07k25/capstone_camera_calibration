@@ -190,10 +190,11 @@ class RecordingTests(unittest.TestCase):
         self.assertIsNotNone(updates[-1]["frames"][1])
         self.assertFalse(capture.active)
 
-    def run_fake(self, root, missing_node=False, slow_writer=False, fake_node_count=8, node_info=None, **record_options):
+    def run_fake(self, root, missing_node=False, slow_writer=False, fake_node_count=8, node_info=None, gateway_options=None, **record_options):
         config = default_config()
         config["cameras"].update(width=64, height=48, queue_frames=1 if slow_writer else 16)
         config["gateway"].update(sync_interval_seconds=0.025, warmup_timeout_seconds=0.4, stale_seconds=1)
+        config["gateway"].update(gateway_options or {})
         real_writer = cv2.VideoWriter
 
         class SlowWriter:
@@ -340,14 +341,55 @@ class RecordingTests(unittest.TestCase):
             self.assertEqual(progress[-1]["phase"], "imu_failure")
             self.assertEqual(set(range(1, 9)) - set(progress[-1]["ready_nodes"]), {8})
 
-    def test_slow_disk_stops_with_explicit_overflow(self):
+    def test_slow_disk_keeps_recording_with_explicit_frame_drops(self):
         with tempfile.TemporaryDirectory() as directory:
+            session = self.run_fake(Path(directory), slow_writer=True, duration=0.3)
+            metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["status"], "complete_with_gaps")
+            self.assertGreater(sum(c["queue_overflows"] for c in metadata["cameras"].values()), 0)
+            self.assertTrue(any("Camera frames" in flag for flag in metadata["quality_flags"]))
+            for name in ("a", "b"):
+                stats = metadata["cameras"][name]
+                self.assertEqual(stats["record_captured"], stats["written"] + stats["queue_overflows"])
+                rows = list(csv.DictReader((session / f"camera_{name}_frames.csv").open()))
+                self.assertEqual(len(rows), stats["written"])
+
+    def test_temporary_imu_loss_continues_and_marks_quality(self):
+        from collection.record import ready_nodes as actual_ready
+        began = []
+        def progress(update):
+            if update["phase"] == "recording" and not began:
+                began.append(time.perf_counter())
+        def readiness(snapshot, now, stale):
+            if began and time.perf_counter() - began[0] < 0.1:
+                return []
+            return actual_ready(snapshot, now, stale)
+        with tempfile.TemporaryDirectory() as directory, patch("collection.record.ready_nodes", side_effect=readiness):
+            session = self.run_fake(Path(directory), duration=0.4, on_progress=progress,
+                                    gateway_options={"loss_grace_seconds": 0.3})
+            metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["status"], "complete_with_gaps")
+            self.assertEqual(metadata["errors"], [])
+            event = metadata["imu_loss_events"][0]
+            self.assertIsNotNone(event["end_ns"])
+            self.assertEqual(event["missing_node_ids"], list(range(1, 9)))
+
+    def test_sustained_imu_loss_stops_after_grace(self):
+        from collection.record import ready_nodes as actual_ready
+        began = []
+        def progress(update):
+            if update["phase"] == "recording":
+                began.append(True)
+        def readiness(snapshot, now, stale):
+            return [] if began else actual_ready(snapshot, now, stale)
+        with tempfile.TemporaryDirectory() as directory, patch("collection.record.ready_nodes", side_effect=readiness):
             root = Path(directory)
-            with self.assertRaisesRegex(RuntimeError, "큐"):
-                self.run_fake(root, slow_writer=True)
+            with self.assertRaisesRegex(RuntimeError, "이상 지속"):
+                self.run_fake(root, duration=1, on_progress=progress,
+                              gateway_options={"loss_grace_seconds": 0.08})
             metadata = json.loads(next((root / "data/sessions").glob("*/session.json")).read_text(encoding="utf-8"))
             self.assertEqual(metadata["status"], "failed")
-            self.assertGreater(sum(c["queue_overflows"] for c in metadata["cameras"].values()), 0)
+            self.assertEqual(len(metadata["imu_loss_events"]), 1)
 
 
 class NodeSetupTests(unittest.TestCase):

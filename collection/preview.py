@@ -111,7 +111,7 @@ def preview_devices(config, config_path, stop_event, on_progress, *, single_came
                      for key, count in counts.items()}
             previous_counts, previous_time = counts, current
         on_progress(dict(payload, gateway=snapshot, gateway_error=gateway_error,
-                         ready_nodes=ready_nodes(snapshot, time.monotonic_ns(), config["gateway"]["stale_seconds"]),
+                         ready_nodes=ready_nodes(snapshot, time.perf_counter_ns(), config["gateway"]["stale_seconds"]),
                          required_nodes=required_nodes, node_rates=rates, diagnostic_directory=str(logs)))
 
     gateway.start()

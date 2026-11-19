@@ -18,7 +18,7 @@ DEFAULT_CONFIG = {
                 "height": 1080, "fps": 30.0, "codec": "MJPG", "queue_frames": 16},
     "gateway": {"port": "COM7", "baud": 921600, "sync_interval_seconds": 1.0,
                 "max_sync_rtt_ms": 100.0, "warmup_timeout_seconds": 60.0,
-                "stale_seconds": 3.0, "invalid_grace_seconds": 1.0},
+                "stale_seconds": 3.0, "invalid_grace_seconds": 1.0, "loss_grace_seconds": 10.0},
     "nodes": {str(i): {"mount": None} for i in range(1, 9)},
     "board": {"cols": 7, "rows": 5, "square_size": 35.0,
               "marker_size": 24.5, "dictionary": "DICT_5X5_100"},
@@ -79,6 +79,8 @@ def validate_config(data: dict) -> dict:
     # Older configuration files use the default grace for brief invalid sample times.
     positive(gateway.setdefault("invalid_grace_seconds", DEFAULT_CONFIG["gateway"]["invalid_grace_seconds"]),
              "gateway.invalid_grace_seconds")
+    positive(gateway.setdefault("loss_grace_seconds", DEFAULT_CONFIG["gateway"]["loss_grace_seconds"]),
+             "gateway.loss_grace_seconds")
     if set(data["nodes"]) != {str(i) for i in range(1, 9)}:
         raise ValueError("nodes에 ID 1~8을 각각 지정해야 합니다.")
     for node in data["nodes"].values():

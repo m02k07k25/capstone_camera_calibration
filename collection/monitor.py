@@ -75,7 +75,7 @@ class MonitorCamera(threading.Thread):
                     with self.lock:
                         self.frame = frame
                         self.count += 1
-                        self.last_ns = time.monotonic_ns()
+                        self.last_ns = time.perf_counter_ns()
                         self.error = ""
             except Exception as exc:
                 with self.lock:
@@ -159,7 +159,7 @@ def monitor(config, config_path, single_camera=False, required_nodes=2, width=64
 
         def refresh():
             nonlocal last_rate_time, last_counts
-            now = time.monotonic_ns()
+            now = time.perf_counter_ns()
             snapshot = gateway.snapshot()
             active = ready_nodes(snapshot, now, config["gateway"]["stale_seconds"])
             counts = {f"node_{key}": value["samples"] for key, value in snapshot["nodes"].items()}

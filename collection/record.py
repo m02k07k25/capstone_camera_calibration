@@ -69,11 +69,11 @@ class CameraRecorder:
     def _acquire(self):
         try:
             while not self.stopping.is_set():
-                t0 = time.monotonic_ns()
+                t0 = time.perf_counter_ns()
                 grabbed = self.capture.grab()
-                t1 = time.monotonic_ns()
+                t1 = time.perf_counter_ns()
                 ok, frame = self.capture.retrieve() if grabbed else (False, None)
-                received = time.monotonic_ns()
+                received = time.perf_counter_ns()
                 if not ok or frame is None:
                     raise RuntimeError("프레임 획득 실패")
                 if frame.shape[:2] != (self.config["height"], self.config["width"]):
@@ -92,7 +92,8 @@ class CameraRecorder:
                     except queue.Full:
                         with self.lock:
                             self.stats["queue_overflows"] += 1
-                        raise RuntimeError("영상 저장 큐가 가득 찼습니다. 디스크 속도/해상도/FPS를 확인하세요.")
+                        # Keep recording; capture_index and counters expose dropped frames.
+                        continue
         except Exception as exc:
             self.errors.put(f"camera_{self.name}: {exc}")
             self.stopping.set()
@@ -192,14 +193,14 @@ class GatewayRecorder(threading.Thread):
                 framer, sequence, next_sync, next_flush = LineFramer(), 0, 0, 0
                 drain_deadline = None
                 while True:
-                    now = time.monotonic_ns()
+                    now = time.perf_counter_ns()
                     if self.stopping.is_set():
                         if drain_deadline is None:
                             drain_deadline = now + (300_000_000 if self.recording.is_set() else 0)
                         if now >= drain_deadline:
                             break
                     if now >= next_sync and drain_deadline is None:
-                        self.pending[sequence] = time.monotonic_ns()
+                        self.pending[sequence] = time.perf_counter_ns()
                         request = f"PC_SYNC_REQ,{sequence}\n".encode("ascii")
                         if self.port.write(request) != len(request):
                             raise RuntimeError("PC_SYNC 요청 쓰기 실패")
@@ -212,7 +213,7 @@ class GatewayRecorder(threading.Thread):
                         with self.lock:
                             self.stats["sync_timeouts"] += len(expired)
                     chunk = self.port.read(min(max(self.port.in_waiting, 1), 8192))
-                    received = time.monotonic_ns()
+                    received = time.perf_counter_ns()
                     if chunk:
                         raw.write(chunk)
                         for line in framer.feed(chunk):
@@ -432,7 +433,7 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
                 "camera_mode": camera_mode,
                 "camera_names": list(camera_names), "required_node_count": required_nodes,
                 "active_node_ids_at_start": [],
-                "clock": "host time.monotonic_ns; device times are microseconds since boot",
+                "clock": "host time.perf_counter_ns; device times are microseconds since boot",
                 "camera_timestamp_policy": "grab start/end and retrieve completion on host; exposure time unknown",
                 "video_timing": "AVI nominal FPS is for playback; use per-camera CSV timestamps for alignment",
                 "imu_units": "signed int16 raw; sensitivity, bias and mounting rotations are not inferred",
@@ -443,6 +444,9 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
     began, started, finished, initial_epoch = time.monotonic(), False, False, None
     stop_reason = "error"
     messages = []
+    loss_since_ns = None
+    loss_events = []
+    loss_grace = config["gateway"].get("loss_grace_seconds", 10.0)
     try:
         if on_progress is not None:
             on_progress({"phase": "opening", "session": str(session)})
@@ -456,11 +460,11 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
             if stop_event is not None and stop_event.is_set():
                 stop_reason, finished = "user", started
                 break
-            now = time.monotonic_ns()
+            now = time.perf_counter_ns()
             snapshot = gateway.snapshot()
             nodes = ready_nodes(snapshot, now, config["gateway"]["stale_seconds"])
             if not started and len(nodes) >= required_nodes and all(c.ready.is_set() for c in cameras):
-                start_ns = time.monotonic_ns()
+                start_ns = time.perf_counter_ns()
                 for camera in cameras:
                     camera.start_ns = start_ns
                 metadata.update(status="recording", start_monotonic_ns=start_ns, start_unix_ns=time.time_ns(),
@@ -476,8 +480,22 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
             if not started and time.monotonic() - began > config["gateway"]["warmup_timeout_seconds"]:
                 failure = (f"준비 시간 초과: 유효한 동기화 IMU {len(nodes)}/{required_nodes}대 {nodes}; "
                            "노드 ID/펌웨어/포트를 확인하세요.")
-            elif started and (len(nodes) < required_nodes or snapshot["gateway_epoch"] != initial_epoch):
-                failure = f"수집 중 IMU 동기화/연결 유실: 현재 유효 노드 {len(nodes)}/{required_nodes}대 {nodes}"
+            if started:
+                # A gateway restart changes the time axis: stop rather than mix epochs.
+                if snapshot["gateway_epoch"] != initial_epoch:
+                    failure = "수집 중 게이트웨이 재시작: 시간 기준이 변경되었습니다."
+                elif len(nodes) < required_nodes:
+                    if loss_since_ns is None:
+                        loss_since_ns = now
+                        loss_events.append({"start_ns": now, "end_ns": None,
+                                            "ready_node_ids": nodes,
+                                            "missing_node_ids": sorted(set(metadata["active_node_ids_at_start"]) - set(nodes))})
+                    if now - loss_since_ns >= loss_grace * 1e9:
+                        failure = (f"IMU 동기화/연결 유실이 {loss_grace:g}초 이상 지속: "
+                                   f"{len(nodes)}/{required_nodes}대 {nodes}")
+                elif loss_since_ns is not None:
+                    loss_events[-1]["end_ns"] = now
+                    loss_since_ns = None
             if failure is not None:
                 if on_progress is not None:
                     on_progress({"phase": "imu_failure", "session": str(session), "ready_nodes": nodes})
@@ -495,6 +513,8 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
                              "elapsed": max(0, (now - metadata["start_monotonic_ns"]) / 1e9) if started else 0,
                              "warmup_elapsed": time.monotonic() - began, "ready_nodes": nodes, "required_nodes": required_nodes,
                              "camera_mode": camera_mode,
+                             "imu_loss_seconds": (now - loss_since_ns) / 1e9 if loss_since_ns is not None else 0,
+                             "loss_grace_seconds": loss_grace,
                              "gateway": snapshot, "frames": [s[1] for s in camera_snapshots],
                              "cameras": {c.name: s[0] for c, s in zip(cameras, camera_snapshots)}})
                 next_progress = now + 250_000_000
@@ -516,7 +536,7 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
         messages.append(str(exc))
     finally:
         stopping.set()
-        metadata["stop_monotonic_ns"] = time.monotonic_ns()
+        metadata["stop_monotonic_ns"] = time.perf_counter_ns()
         for camera in cameras:
             camera.close()
         if gateway.ident is not None:
@@ -539,6 +559,10 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
         imu_nodes = imu_node_summary(gateway_summary["health_last"], node_ids)
         warnings = setup_warnings(config, imu_nodes)
         quality = []
+        if loss_events:
+            quality.append("Temporary IMU readiness loss occurred during recording")
+        if any(c.snapshot()[0]["queue_overflows"] for c in cameras):
+            quality.append("Camera frames were dropped because the video writer queue was full")
         if any(n["record_packet_gaps"] for n in gateway_summary["nodes"].values()):
             quality.append("IMU packet gaps were observed during recording")
         if gateway_summary["counters"].get("record_invalid_time_samples", 0):
@@ -551,7 +575,7 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
             quality.append("Firmware output or receive queue drops increased after the baseline")
         metadata.update(status=("complete_with_gaps" if quality else "complete") if finished and not messages else "failed" if messages else "cancelled",
                         stop_reason=stop_reason, errors=messages,
-                        cameras={c.name: c.snapshot()[0] for c in cameras}, gateway=gateway_summary, quality_flags=quality,
+                        cameras={c.name: c.snapshot()[0] for c in cameras}, gateway=gateway_summary, quality_flags=quality, imu_loss_events=loss_events,
                         imu_nodes=imu_nodes, warnings=warnings,
                         finished_utc=datetime.now(timezone.utc).isoformat())
         if metadata["start_monotonic_ns"] is not None:
