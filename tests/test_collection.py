@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from collection.calibrate import calibrate, digest, validate_calibration
+from collection.preview import preview_devices
 from config.settings import default_config, load_config, write_json
 from collection.process import pair_frames, session_calibration, VideoReader
 from collection.protocol import ClockModel, LineFramer, parse_data, parse_health
@@ -155,6 +156,40 @@ def fake_calibration(root):
 
 
 class RecordingTests(unittest.TestCase):
+    def test_connection_check_reports_other_camera_and_nodes_when_one_camera_is_missing(self):
+        config = default_config()
+        config["cameras"].update(width=64, height=48)
+        config["gateway"]["sync_interval_seconds"] = 0.025
+        stop, capture, updates = threading.Event(), FakeCapture(), []
+
+        def open_camera(index, backend):
+            if index == config["cameras"]["a"]:
+                raise RuntimeError("Camera disconnected")
+            return capture, "fake"
+
+        def progress(update):
+            updates.append(update)
+            if len(update["ready_nodes"]) == 8:
+                stop.set()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config["output_directory"] = str(root / "sessions")
+            timeout = threading.Timer(3, stop.set)
+            timeout.start()
+            try:
+                with patch("collection.preview.open_camera", side_effect=open_camera), \
+                     patch("collection.record.open_serial", side_effect=lambda *_: FakeSerial()):
+                    preview_devices(config, root / "collection.json", stop, progress, allow_missing_cameras=True)
+            finally:
+                timeout.cancel()
+            self.assertFalse((root / "sessions").exists())
+        self.assertEqual(updates[-1]["ready_nodes"], list(range(1, 9)))
+        self.assertEqual(updates[-1]["camera_errors"], {"a": "Camera disconnected"})
+        self.assertIsNone(updates[-1]["frames"][0])
+        self.assertIsNotNone(updates[-1]["frames"][1])
+        self.assertFalse(capture.active)
+
     def run_fake(self, root, missing_node=False, slow_writer=False, fake_node_count=8, node_info=None, **record_options):
         config = default_config()
         config["cameras"].update(width=64, height=48, queue_frames=1 if slow_writer else 16)
