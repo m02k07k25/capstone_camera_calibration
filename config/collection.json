@@ -20,28 +20,28 @@
   },
   "nodes": {
     "1": {
-      "mount": null
+      "mount": "left_hand"
     },
     "2": {
-      "mount": null
+      "mount": "left_forearm"
     },
     "3": {
-      "mount": null
+      "mount": "left_upper_arm"
     },
     "4": {
-      "mount": null
+      "mount": "right_hand"
     },
     "5": {
-      "mount": null
+      "mount": "right_forearm"
     },
     "6": {
-      "mount": null
+      "mount": "right_upper_arm"
     },
     "7": {
-      "mount": null
+      "mount": "pelvis"
     },
     "8": {
-      "mount": null
+      "mount": "chest"
     }
   },
   "board": {

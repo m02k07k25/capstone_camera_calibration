@@ -1,0 +1,29 @@
+{
+  "mapping": {
+    "left_upper_arm": 3,
+    "left_forearm": 2,
+    "left_hand": 1,
+    "right_upper_arm": 6,
+    "right_forearm": 5,
+    "right_hand": 4,
+    "pelvis": 7,
+    "chest": 8
+  },
+  "locations": {
+    "1": "left wrist region, dorsal/outward side of distal forearm; not back of hand",
+    "2": "left proximal forearm, just distal to elbow",
+    "3": "left upper arm, just distal to shoulder",
+    "4": "right wrist region, dorsal/outward side of distal forearm (symmetric to node 1); not back of hand",
+    "5": "right proximal forearm, just distal to elbow",
+    "6": "right upper arm, just distal to shoulder",
+    "7": "posterior pelvis / lower back",
+    "8": "anterior chest"
+  },
+  "orientation_notes": "Approximate user description only: wrist and forearm sensors differ about 90 degrees; upper-arm and forearm axes approximately align when straight. Estimate mounting rotations; do not force these angles.",
+  "same_wearer_and_mounts_confirmed": true,
+  "each_recording_initial_npose_confirmed": true,
+  "wrist_side_of_joint": "wrist region on dorsal/outward side, not back of hand; interpreted as distal forearm mounting",
+  "wrist_attachment_user_description_ko": "손등은 아닌데 손목에서 팔 바깥방향 (손등쪽) 임",
+  "wrist_sensor_motion_assumption": "forearm",
+  "wrist_motion_assumption_basis": "Modeling interpretation of the user's clarified mounting location; no exact offset or mounting angle was specified."
+}
