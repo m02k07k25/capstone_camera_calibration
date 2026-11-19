@@ -1,0 +1,333 @@
+{
+  "fitted_on": [
+    "session_20261116T101152_271257Z",
+    "session_20261116T101333_597834Z",
+    "session_20261116T100205_073682Z",
+    "session_20261116T101034_474562Z",
+    "session_20261116T102344_844796Z",
+    "session_20261116T101751_425158Z",
+    "session_20261116T101501_596417Z",
+    "session_20261116T101913_410168Z",
+    "session_20261116T103001_359127Z",
+    "session_20261116T103118_583367Z",
+    "session_20261116T103407_091790Z",
+    "session_20261116T103247_876396Z",
+    "session_20261116T104000_539712Z",
+    "session_20261116T104657_646826Z",
+    "session_20261116T103609_717216Z",
+    "session_20261116T104222_539039Z",
+    "session_20261116T105120_361448Z",
+    "session_20261116T105303_740174Z",
+    "session_20261116T105001_651566Z",
+    "session_20261116T105554_332532Z",
+    "session_20261116T110200_614873Z",
+    "session_20261116T105915_307413Z",
+    "session_20261116T110028_807583Z",
+    "session_20261116T110445_994376Z",
+    "session_20261116T110838_896698Z",
+    "session_20261116T110721_174063Z",
+    "session_20261116T111105_721701Z",
+    "session_20261116T111223_000308Z"
+  ],
+  "mapping": {
+    "left_upper_arm": 3,
+    "left_forearm": 2,
+    "left_hand": 1,
+    "right_upper_arm": 6,
+    "right_forearm": 5,
+    "right_hand": 4,
+    "pelvis": 7,
+    "chest": 8
+  },
+  "sensors": {
+    "left_upper_arm": {
+      "node": 3,
+      "samples": 10043,
+      "fit_mean_direction_deg": 13.704482138233436,
+      "fit_median_direction_deg": 11.644575303852456,
+      "objective": 0.032220656126685225,
+      "optimizer_success": true,
+      "gravity_alignment_deg": 0.24523283945397087,
+      "R_bone_to_sensor": [
+        [
+          -0.10486693311803807,
+          0.9321656134850941,
+          0.34651146499701146
+        ],
+        [
+          0.8661906612770719,
+          0.2567978501774687,
+          -0.42868240278861375
+        ],
+        [
+          -0.48858639425879014,
+          0.25519038614373485,
+          -0.8343627521438175
+        ]
+      ],
+      "reference_up_sensor": [
+        0.18719015057895202,
+        -0.894373504382259,
+        0.406270700623644
+      ],
+      "initial_static_up_spread_deg": 6.985459782126851
+    },
+    "left_forearm": {
+      "node": 2,
+      "samples": 8991,
+      "fit_mean_direction_deg": 10.309085667686253,
+      "fit_median_direction_deg": 7.995997353462701,
+      "objective": 0.02263184233705611,
+      "optimizer_success": true,
+      "gravity_alignment_deg": 0.38417799684186626,
+      "R_bone_to_sensor": [
+        [
+          0.037957504878532916,
+          0.9202006267962821,
+          -0.3896024053661964
+        ],
+        [
+          0.9885117142216324,
+          0.022504175657705267,
+          0.14945953607775347
+        ],
+        [
+          0.14630043974645568,
+          -0.39079965266322464,
+          -0.9087748966648986
+        ]
+      ],
+      "reference_up_sensor": [
+        -0.07817191102064586,
+        -0.9869983309541318,
+        -0.14044019019190448
+      ],
+      "initial_static_up_spread_deg": 2.36117249247113
+    },
+    "left_hand": {
+      "node": 1,
+      "samples": 8994,
+      "fit_mean_direction_deg": 9.400521827366948,
+      "fit_median_direction_deg": 6.748724973645048,
+      "objective": 0.02012552303247325,
+      "optimizer_success": true,
+      "gravity_alignment_deg": 0.19882981191294397,
+      "R_bone_to_sensor": [
+        [
+          0.02016492341468669,
+          0.9361416582693901,
+          0.35104440106105694
+        ],
+        [
+          0.9995058960033553,
+          -0.02734304303913336,
+          0.015502317629625506
+        ],
+        [
+          0.02411098749967569,
+          0.35055834557174137,
+          -0.9362304773034223
+        ]
+      ],
+      "reference_up_sensor": [
+        -0.05569734115774611,
+        -0.9976046876839817,
+        -0.04102064478897158
+      ],
+      "initial_static_up_spread_deg": 3.521661115446259,
+      "camera_target": "forearm-axis proxy; camera has no hand/finger orientation labels"
+    },
+    "right_upper_arm": {
+      "node": 6,
+      "samples": 10820,
+      "fit_mean_direction_deg": 17.85391174300679,
+      "fit_median_direction_deg": 14.624449899502512,
+      "objective": 0.04552287227748558,
+      "optimizer_success": true,
+      "gravity_alignment_deg": 0.12360599655451446,
+      "R_bone_to_sensor": [
+        [
+          0.17323201945254424,
+          0.8684045688855073,
+          -0.4646118510920374
+        ],
+        [
+          0.9783278878697677,
+          -0.09739955886003701,
+          0.18272347892416474
+        ],
+        [
+          0.11342491460288975,
+          -0.4861962882135633,
+          -0.8664571299693256
+        ]
+      ],
+      "reference_up_sensor": [
+        0.18040436698275625,
+        0.9835020997630596,
+        0.013337321140463557
+      ],
+      "initial_static_up_spread_deg": 1.4931350711002496
+    },
+    "right_forearm": {
+      "node": 5,
+      "samples": 10431,
+      "fit_mean_direction_deg": 10.333845714151664,
+      "fit_median_direction_deg": 9.054288567547847,
+      "objective": 0.02288909499032672,
+      "optimizer_success": true,
+      "gravity_alignment_deg": 0.306009605678089,
+      "R_bone_to_sensor": [
+        [
+          0.11300359103993296,
+          0.8429631980331987,
+          -0.5259688538057385
+        ],
+        [
+          0.9840417720068734,
+          -0.16817875068334642,
+          -0.05811797281531822
+        ],
+        [
+          -0.1374480969590079,
+          -0.5110077832873308,
+          -0.8485158018929972
+        ]
+      ],
+      "reference_up_sensor": [
+        0.07398069258106234,
+        0.9866259673150714,
+        -0.14524482002751818
+      ],
+      "initial_static_up_spread_deg": 2.4690397731016764
+    },
+    "right_hand": {
+      "node": 4,
+      "samples": 10437,
+      "fit_mean_direction_deg": 9.307260524743745,
+      "fit_median_direction_deg": 8.051159960002225,
+      "objective": 0.02010133105784841,
+      "optimizer_success": true,
+      "gravity_alignment_deg": 0.7501487076980862,
+      "R_bone_to_sensor": [
+        [
+          -0.03277047172439536,
+          0.9511263370297677,
+          0.3070582797960303
+        ],
+        [
+          0.9917704058666307,
+          -0.007098069785437106,
+          0.12783223166502106
+        ],
+        [
+          0.12376412335608065,
+          0.30872043731126336,
+          -0.9430663462112531
+        ]
+      ],
+      "reference_up_sensor": [
+        -0.042668198895591126,
+        0.9950736403500897,
+        0.08948673132608355
+      ],
+      "initial_static_up_spread_deg": 2.7350074051381914,
+      "camera_target": "forearm-axis proxy; camera has no hand/finger orientation labels"
+    },
+    "pelvis": {
+      "node": 7,
+      "samples": 9327,
+      "fit_mean_direction_deg": 4.993362872643461,
+      "fit_median_direction_deg": 3.5237614988175827,
+      "objective": 0.00857594949391775,
+      "optimizer_success": true,
+      "gravity_alignment_deg": 0.024484216239064722,
+      "R_bone_to_sensor": [
+        [
+          0.046611411378272904,
+          -0.08972378968895683,
+          -0.9948753780716341
+        ],
+        [
+          0.15205363165934185,
+          0.9849890641195891,
+          -0.0817082411022352
+        ],
+        [
+          0.9872725406029129,
+          -0.14746587784524134,
+          0.059554558539223035
+        ]
+      ],
+      "reference_up_sensor": [
+        -0.08990900846764757,
+        0.9849155059973695,
+        -0.14784389146092655
+      ],
+      "initial_static_up_spread_deg": 8.154928236541558,
+      "camera_target": "hip left-right direction only; pelvis tilt/twist remains partially constrained"
+    },
+    "chest": {
+      "node": 8,
+      "samples": 9325,
+      "fit_mean_direction_deg": 5.776509821315254,
+      "fit_median_direction_deg": 4.558381453520873,
+      "objective": 0.009989374042445603,
+      "optimizer_success": true,
+      "gravity_alignment_deg": 0.07618073685201379,
+      "R_bone_to_sensor": [
+        [
+          0.6362906706135466,
+          -0.10084612488687171,
+          0.7648295506748316
+        ],
+        [
+          -0.07775643971064979,
+          -0.9947538026322508,
+          -0.06647411700956442
+        ],
+        [
+          0.7675207610049956,
+          -0.017173562355511807,
+          -0.640793999802069
+        ]
+      ],
+      "reference_up_sensor": [
+        -0.10031514332041985,
+        -0.9947857064950005,
+        -0.018392122603069442
+      ],
+      "initial_static_up_spread_deg": 1.4841423438187855
+    }
+  },
+  "sensor_joint_indices": [
+    16,
+    18,
+    18,
+    17,
+    19,
+    19,
+    0,
+    9
+  ],
+  "R_world_from_camera": [
+    [
+      -0.02727773365796865,
+      -0.25862580304755556,
+      -0.9655923670185531
+    ],
+    [
+      0.9846668814623568,
+      0.15954307133491058,
+      -0.07054885498873092
+    ],
+    [
+      0.17229932616723226,
+      -0.9527112376722713,
+      0.2503082895456862
+    ]
+  ],
+  "heldout_camera_frames_used": false,
+  "initial_reference": "IMU-detected still interval at onset; reference tilt corrected per recording from its own gravity; no held-out camera fitting; six-axis yaw can drift",
+  "notes": "Mount rotations estimated from training cameras only. Real hand twist, SMPL collar/shoulder decomposition and pelvis full orientation are not camera ground truth."
+}
