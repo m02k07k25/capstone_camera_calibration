@@ -401,11 +401,15 @@ def verify_video(path, expected_frames):
 
 
 def record(config, config_path, duration=None, preview=True, subject_id=None, action=None,
-           single_camera=False, required_nodes=8, *, stop_event=None, on_progress=None):
+           single_camera=False, required_nodes=8, *, imu_only=False, stop_event=None, on_progress=None):
     if isinstance(required_nodes, bool) or not isinstance(required_nodes, int) or not 1 <= required_nodes <= 8:
         raise ValueError("required_nodes는 1~8 사이 정수여야 합니다.")
-    camera_names = ("a",) if single_camera else ("a", "b")
-    manifest, paths = (None, None) if single_camera else validate_calibration(config, config_path)
+    if single_camera and imu_only:
+        raise ValueError("IMU 단독 모드에는 카메라를 지정할 수 없습니다.")
+    camera_names = () if imu_only else ("a",) if single_camera else ("a", "b")
+    camera_mode = "none" if imu_only else "single" if single_camera else "stereo"
+    preview = preview and bool(camera_names)
+    manifest, paths = validate_calibration(config, config_path) if len(camera_names) == 2 else (None, None)
     # Missing dependencies fail before opening devices or creating a session.
     try:
         import serial  # noqa: F401
@@ -425,7 +429,7 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
                 "created_utc": datetime.now(timezone.utc).isoformat(), "config": config,
                 "calibration": calibration,
                 "subject_id": subject_id, "action": action, "source": source_metadata(),
-                "camera_mode": "single" if single_camera else "stereo",
+                "camera_mode": camera_mode,
                 "camera_names": list(camera_names), "required_node_count": required_nodes,
                 "active_node_ids_at_start": [],
                 "clock": "host time.monotonic_ns; device times are microseconds since boot",
@@ -487,7 +491,7 @@ def record(config, config_path, duration=None, preview=True, subject_id=None, ac
                 on_progress({"phase": "recording" if started else "warmup", "session": str(session),
                              "elapsed": max(0, (now - metadata["start_monotonic_ns"]) / 1e9) if started else 0,
                              "warmup_elapsed": time.monotonic() - began, "ready_nodes": nodes, "required_nodes": required_nodes,
-                             "camera_mode": "single" if single_camera else "stereo",
+                             "camera_mode": camera_mode,
                              "gateway": snapshot, "frames": [s[1] for s in camera_snapshots],
                              "cameras": {c.name: s[0] for c, s in zip(cameras, camera_snapshots)}})
                 next_progress = now + 250_000_000

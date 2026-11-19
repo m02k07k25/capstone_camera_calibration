@@ -279,6 +279,20 @@ class RecordingTests(unittest.TestCase):
             self.assertEqual({int(row["node_id"]) for row in rows}, {1, 2})
             self.assertTrue(all(row["sample_time_valid"] == "1" for row in rows))
 
+    def test_imu_only_records_without_opening_a_camera(self):
+        updates = []
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("collection.record.CameraRecorder", side_effect=AssertionError("camera opened")):
+            session = self.run_fake(Path(directory), imu_only=True, duration=.4, on_progress=updates.append)
+            metadata = json.loads((session / "session.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["status"], "complete")
+            self.assertEqual(metadata["camera_mode"], "none")
+            self.assertEqual(metadata["cameras"], {})
+            self.assertIsNone(metadata["calibration"])
+            self.assertFalse(list(session.glob("camera_*.avi")))
+            self.assertTrue(all(node["record_samples"] > 0 for node in metadata["gateway"]["nodes"].values()))
+            self.assertTrue(any(update["phase"] == "recording" and update["frames"] == [] for update in updates))
+
     def test_missing_node_prevents_recording_and_keeps_diagnostics(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

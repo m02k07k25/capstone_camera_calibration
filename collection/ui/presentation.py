@@ -37,7 +37,8 @@ def result_message(result, *, demo=False):
 
 def session_rows(root, limit=300):
     """Load recent sessions, ignoring incomplete writes and malformed summaries."""
-    for path in sorted(root.glob("session_*/session.json"), reverse=True)[:limit]:
+    recent = sorted(root.rglob("session_*/session.json"), key=lambda path: path.parent.name, reverse=True)
+    for path in recent[:limit]:
         try:
             metadata = json.loads(path.read_text(encoding="utf-8"))
             created = datetime.fromisoformat(metadata["created_utc"]).astimezone().strftime("%m.%d  %H:%M:%S")

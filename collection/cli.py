@@ -45,8 +45,10 @@ def build_parser():
             sub.add_argument("--images", type=Path, help="기존 camera_a/camera_b 이미지 폴더로 재계산")
         if name == "record":
             sub.add_argument("--calibrate", action="store_true", help="이번 실행에서 카메라 보정부터 수행")
-            sub.add_argument("--single-camera", action="store_true",
-                             help="스테레오 보정 없이 cameras.a 한 대만 기록하는 임시 수집 모드")
+            cameras = sub.add_mutually_exclusive_group()
+            cameras.add_argument("--single-camera", action="store_true",
+                                 help="스테레오 보정 없이 cameras.a 한 대만 기록")
+            cameras.add_argument("--imu-only", action="store_true", help="카메라 없이 IMU 기록")
             sub.add_argument("--required-nodes", type=node_count, default=8, metavar="N",
                              help="수집 시작/유지에 필요한 유효 IMU 노드 수 1~8 (기본 8)")
             sub.add_argument("--duration", type=positive_float, help="준비 완료 후 수집할 시간(초)")
@@ -109,8 +111,8 @@ def dispatch(args):
                 from collection.calibrate import calibrate
                 calibrate(config, args.config, args.images)
             elif args.command == "record":
-                if args.single_camera and args.calibrate:
-                    raise ValueError("--single-camera 모드에서는 스테레오 보정을 실행하지 않습니다.")
+                if (args.single_camera or args.imu_only) and args.calibrate:
+                    raise ValueError("스테레오 보정은 두 카메라 수집에서만 실행합니다.")
                 if args.port:
                     config["gateway"]["port"] = args.port
                 if args.calibrate:
@@ -119,7 +121,7 @@ def dispatch(args):
                 from collection.record import record
                 record(config, args.config, duration=args.duration, preview=not args.no_preview,
                        subject_id=args.subject_id, action=args.action,
-                       single_camera=args.single_camera, required_nodes=args.required_nodes)
+                       single_camera=args.single_camera, required_nodes=args.required_nodes, imu_only=args.imu_only)
         return 0
     except KeyboardInterrupt:
         print("중단되었습니다.", file=sys.stderr)

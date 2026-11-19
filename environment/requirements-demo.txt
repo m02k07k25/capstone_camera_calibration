@@ -1,0 +1,4 @@
+-r requirements.txt
+torch>=2.0
+scipy>=1.10
+pandas>=1.5
