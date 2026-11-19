@@ -295,6 +295,35 @@ class MotionDemoTests(unittest.TestCase):
         self.assertEqual(relaxed['direction'], 'hold')
         self.assertEqual(strict['mean'], relaxed['mean'])
 
+    def test_demo_raw_recordings_move_without_changing_session_ids(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            demo = Demo(root/'outputs', root/'data'/'sessions')
+            legacy = demo.directory/'recordings'/'session_demo'
+            legacy.mkdir(parents=True)
+            (legacy/'session.json').write_text('{}')
+            (legacy/'imu_raw.csv').touch()
+            session_id = 'demo:session_demo'
+            self.assertEqual(demo.sessions_for('imu')[session_id], legacy.resolve())
+
+            demo.raw_recordings.mkdir(parents=True)
+            moved = legacy.rename(demo.raw_recordings/legacy.name).resolve()
+            entries = {entry['id']: entry for entry in demo.session_catalog('imu')}
+            self.assertEqual(entries[session_id]['folder_label'], 'demo_recordings')
+            self.assertEqual(demo.sessions_for('imu'), {session_id: moved})
+            with patch('capstone_imu.demo.app.imu_clip', return_value=self.clip(self.pose, 'imu')) as clip:
+                demo.begin('imu', 'expert', 'session', name=session_id, start=3, end=5)
+                demo.worker.join(5)
+                self.assertIsNone(demo.job['error'])
+                self.assertEqual(clip.call_args.args[0], moved)
+                self.assertEqual(clip.call_args.kwargs['preamble_s'], 3.)
+
+            with patch('capstone_imu.demo.app.live_clip', return_value=self.clip(self.pose, 'imu')) as live:
+                demo.begin('imu', 'user', 'live')
+                demo.worker.join(5)
+                self.assertIsNone(demo.job['error'])
+                self.assertEqual(live.call_args.args[2], root/'data'/'demo_recordings')
+
     def test_user_recordings_are_archived_and_reopen_after_restart(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

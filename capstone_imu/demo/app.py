@@ -92,9 +92,10 @@ def resolve_session(sessions, name):
 
 
 class Demo:
-    def __init__(self, directory, sessions):
+    def __init__(self, directory, sessions, recordings=None):
         self.directory = directory
         self.sessions = sessions
+        self.raw_recordings = recordings if recordings is not None else sessions.parent/'demo_recordings'
         directory.mkdir(parents=True,exist_ok=True)
         self.list_directory = directory/'lists'
         self.list_directory.mkdir(exist_ok=True)
@@ -173,24 +174,31 @@ class Demo:
         clip.save(archive / f'{uuid4().hex}.npz')
         clip.save(self.path(mode, role))
 
+    def demo_recording_roots(self):
+        return tuple(dict.fromkeys((self.raw_recordings.resolve(), (self.directory/'recordings').resolve())))
+
     def sessions_for(self, mode):
         files = {'imu':('imu_raw.csv',), 'mono':('camera_a.avi','camera_a_frames.csv'),
                  'stereo':('camera_a.avi','camera_a_frames.csv','camera_b.avi','camera_b_frames.csv')}[mode]
         sessions = {}
-        for source, root in (('collected', self.sessions), ('demo', self.directory/'recordings')):
+        demo_roots = self.demo_recording_roots()
+        roots = [('demo', root) for root in demo_roots] + [('collected', self.sessions)]
+        for source, root in roots:
             for metadata in root.rglob('session.json'):
                 folder = metadata.parent
+                if source == 'collected' and any(folder.resolve().is_relative_to(path) for path in demo_roots):
+                    continue
                 if folder != root and metadata.is_file() and all((folder/name).is_file() for name in files):
                     relative = folder.relative_to(root).as_posix()
-                    sessions[f'{source}:{relative}'] = folder
+                    sessions.setdefault(f'{source}:{relative}', folder)
         return sessions
 
     def session_catalog(self, mode):
         entries = []
-        for session_id in self.sessions_for(mode):
+        for session_id, folder in self.sessions_for(mode).items():
             source, relative = session_id.split(':', 1)
             path = PurePosixPath(relative)
-            root = 'recordings' if source == 'demo' else self.sessions.resolve().name
+            root = folder.parents[len(path.parts) - 1].name
             entries.append(dict(id=session_id, name=path.name, source=source,
                                 folder=path.parent.as_posix() if path.parent.parts else '',
                                 folder_label='/'.join((root, *path.parent.parts))))
@@ -422,9 +430,9 @@ class Demo:
         error = None
         try:
             if session is None:
-                clip = live_clip(mode,settings,self.directory/'recordings',status,self.stop)
+                clip = live_clip(mode,settings,self.raw_recordings,status,self.stop)
             elif mode=='imu':
-                if session.resolve().is_relative_to((self.directory/'recordings').resolve()):
+                if any(session.resolve().is_relative_to(root) for root in self.demo_recording_roots()):
                     clip = imu_clip(session,start,end,settings,status,preamble_s=PREAMBLE)
                 else:
                     clip = imu_clip(session,start,end,settings,status)
@@ -550,10 +558,11 @@ def main():
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--output',type=Path,default=ML/'outputs/motion_feedback')
     parser.add_argument('--sessions',type=Path,default=SESSION_DIR)
+    parser.add_argument('--recordings',type=Path,help='Raw demo recording directory (default: demo_recordings beside --sessions)')
     parser.add_argument('--open',action='store_true',help='Open the local demo in a browser')
     args = parser.parse_args()
     configure_cpu()
-    app = Demo(args.output,args.sessions)
+    app = Demo(args.output,args.sessions,args.recordings)
     with ThreadingHTTPServer(('127.0.0.1',args.port),Handler) as server:
         server.app = app
         port = server.server_port
