@@ -199,19 +199,46 @@ YOLO가 필요한 경우 추가 의존성을 설치합니다. 기존 CUDA용 PyT
 
 ## 동작 코칭 데모
 
-루트 폴더에서 학습용 환경의 Python으로 `motion_demo.py --open`을 실행합니다.
-새 환경에는 `python -m pip install -r environment/requirements-demo.txt`로 의존성을 설치합니다.
+다른 PC에서는 `imu-inference` 브랜치를 복제합니다.
+
+```bash
+git clone --branch imu-inference https://github.com/m02k07k25/capstone_camera_calibration.git
+cd capstone_camera_calibration
+```
+
+데모는 포함된 추론용 IMU 모델 `outputs/models/imu_fixed_demo_real42.pt`를 기본값으로 사용합니다.
+실시간 IMU나 원본 세션을 사용할 때는 장치에 맞는 부착 보정 파일을 로컬의
+`config/common_mount_calibration.json`에 복사하거나 데모 설정에서 파일 경로를 지정합니다.
+연결 전에 데모 설정에서 새 PC의 게이트웨이 포트와 카메라 번호를 맞춥니다.
 
 ```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r environment/requirements-demo.txt
 .\.venv\Scripts\python.exe motion_demo.py --open
 ```
 
-Linux에서는 `./.venv/bin/python motion_demo.py --open`을 사용합니다. 브라우저에서
-`http://127.0.0.1:8765`로 열 수 있습니다. **전문가 기록 → 연결 → 자세 피드백** 순서로
+Linux에서는 다음과 같이 실행합니다.
+
+```bash
+python3 -m venv .venv
+./.venv/bin/python -m pip install -r environment/requirements-demo.txt
+./.venv/bin/python motion_demo.py --open
+```
+
+브라우저에서 `http://127.0.0.1:8765`로 열 수 있습니다. **전문가 기록 → 연결 → 자세 피드백** 순서로
 사용하며, 기존 촬영분에서는 **세션 불러오기**로 동작 한 번에 해당하는 구간을 지정할 수 있습니다.
 두 영상에서 모두 동작의 시작과 끝을 확인할 수 있으면 해당 구간의 진행률끼리 비교합니다.
 그 외에는 불러온 구간을 비교합니다. 관절 카드의 화살표가 팔을 움직일 방향을 보여주며,
 카드를 누르면 그 장면으로 이동합니다.
+
+전처리된 IMU 파일로 CLI 추론을 실행하려면 가상환경에서 다음 명령을 사용합니다.
+
+```bash
+python -m capstone_imu predict --model outputs/models/imu_fixed_demo_real42.pt --input input_imu.npz --output outputs/predictions/pose.npz --device cpu --stride 125
+```
+
+`input_imu.npz`에는 추론할 전처리 입력 파일의 경로를 지정합니다. 학습 데이터와 원본 수집 세션은
+이 브랜치에 포함하지 않습니다.
 
 전문가 기록을 시작하거나 세션을 가져오기 전에 **저장 이름**을 입력할 수 있습니다. 저장한 동작은
 **전문가 불러오기**에서 선택합니다. 동작은 화면에 열리면

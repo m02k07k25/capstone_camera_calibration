@@ -16,8 +16,12 @@ __pycache__/
 .venv/
 models/weights/
 models/legacy/
-outputs/
-capstone_imu/
+outputs/*
+!outputs/models/
+outputs/models/*
+!outputs/models/imu_fixed_demo_real42.pt
+config/common_mount_calibration.json
 synthetic_rehab_motions/
 data/
 tmp/
+*.npz

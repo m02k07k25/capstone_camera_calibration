@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Motion Coach · 설정</title><link rel="stylesheet" href="/ui.css"><script defer src="/settings.js"></script>
+</head>
+<body>
+  <header class="top"><div class="top-inner"><span class="brand"><span class="brand-mark" aria-hidden="true">M</span>Motion Coach</span><button class="settings-link" id="close">닫기</button></div></header>
+  <main class="settings-main">
+    <h1>기록 설정</h1>
+    <form id="settings-form">
+      <fieldset><legend>공통</legend><label>동작 길이 (초)<input name="duration_s" type="number" min="3" max="25" step=".5" required></label><p class="form-note">초반 차렷 3초는 별도로 기록합니다.</p></fieldset>
+      <fieldset><legend>IMU 단독</legend>
+        <label>게이트웨이 포트<input name="serial_port" placeholder="COM19 또는 /dev/ttyUSB0" required></label>
+        <label>자세 모델 경로<input name="imu_model" required></label>
+        <label>센서 보정 파일 경로<input name="imu_calibration" required></label>
+      </fieldset>
+      <fieldset><legend>카메라</legend>
+        <div class="form-pair"><label>카메라 A 번호<input name="camera_a" type="number" min="0" required></label><label>카메라 B 번호<input name="camera_b" type="number" min="0" required></label></div>
+        <label>카메라 연결 방식<select name="camera_backend"><option value="auto">자동</option><option value="dshow">DirectShow</option><option value="msmf">Media Foundation</option></select></label>
+        <div class="form-pair"><label>1대 모드 너비<input name="mono_width" type="number" min="160" max="4096" required></label><label>1대 모드 높이<input name="mono_height" type="number" min="160" max="4096" required></label></div>
+        <div class="form-pair"><label>2대 모드 너비<input name="stereo_width" type="number" min="160" max="4096" required></label><label>2대 모드 높이<input name="stereo_height" type="number" min="160" max="4096" required></label></div>
+        <label>스테레오 보정 파일 경로<input name="stereo_calibration" placeholder="비우면 현재 장치의 활성 보정 사용"></label>
+        <label>카메라 자세 모델 경로<input name="camera_model" required></label>
+      </fieldset>
+      <div class="save"><button type="submit" class="primary" id="save" disabled>설정 저장</button><span id="settings-status" role="status"></span></div>
+    </form>
+  </main>
+</body>
+</html>
