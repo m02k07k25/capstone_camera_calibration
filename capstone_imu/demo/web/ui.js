@@ -13,7 +13,7 @@ const modes = {
 const modeNames = {imu:'IMU', mono:'카메라 1대', stereo:'카메라 2대'};
 let mode = 'imu', view = 'imu', state = {clips:{}}, activeJoint = null;
 let busy = false, revision = -1, importRole = null, playbackFrame = null, beginTime;
-let jobMode = null, collectionStopping = false;
+let jobMode = null, collectionStopping = false, archiveRole = 'expert';
 let collectionState = null;
 let sessionFolders = new Map();
 let feedbackArms = [];
@@ -45,7 +45,7 @@ function buttons() {
         button.setAttribute('aria-pressed',String(button.dataset.mode === view));
     });
     document.querySelectorAll('.record').forEach((button) => {
-        const role = button.dataset.live || button.dataset.import;
+        const role = button.dataset.live || button.dataset.import || button.dataset.archive;
         button.disabled = busy || (role === 'user' && !state.clips.expert);
     });
     const collecting = jobMode === 'collect' && view === 'collect';
@@ -103,7 +103,8 @@ function draw(role) {
     const gap = interpolated || held;
     placeholder.classList.toggle('gap-note', gap);
     placeholder.hidden = !$(role+'-preview').hidden || Boolean(clip && frame.some(Boolean) && !gap);
-    placeholder.textContent = interpolated ? 'IMU 누락 · 보간 표시' : held ? 'IMU 누락 · 유효 자세 유지' :
+    placeholder.textContent = interpolated ? (mode === 'imu' ? 'IMU 누락 · 보간 표시' : '관절 누락 · 보간 표시')
+        : held ? 'IMU 누락 · 유효 자세 유지' :
         clip ? '이 구간의 자세를 측정하지 못했습니다.' :
         (role==='expert' ? '전문가 동작을 기록하세요.' : '전문가 동작을 따라 기록하세요.');
 }
@@ -575,26 +576,31 @@ for (const [button, offset] of [['list-previous',-1],['list-next',1]]) {
         if (active) loadListItem(active.id,active.index+offset);
     });
 }
-$('open-experts').addEventListener('click', async () => {
-    const requested = view;
+document.querySelectorAll('[data-archive]').forEach(button => button.addEventListener('click', async () => {
+    const requested = view, role = button.dataset.archive;
     try {
         const inputs = view === 'collect' ? Object.keys(modes) : [mode];
         const archive = await Promise.all(inputs.map(async input => {
-            const recordings = await api('/api/experts?mode='+input);
+            const recordings = await api('/api/'+(role === 'expert' ? 'experts' : 'users')+'?mode='+input);
             return recordings.map(recording => ({...recording,input}));
         }));
         if (requested !== view || $('saved-experts').open) return;
+        archiveRole = role;
+        const title = role === 'expert' ? '전문가' : '사용자';
+        $('saved-experts-title').textContent = title+' 불러오기';
+        $('archive-label').textContent = '저장된 '+title+' 기록';
         const recordings = archive.flat().sort((a,b) => b.saved_at-a.saved_at);
         const library = $('expert-library');
         library.replaceChildren(...recordings.map(recording => {
             const label = (inputs.length>1 ? modeNames[recording.input]+' · ' : '') + recording.name;
-            return new Option(label,recording.input+':'+recording.id);
+            const time = new Date(recording.saved_at*1000).toLocaleString();
+            return new Option(label+' · '+time,recording.input+':'+recording.id);
         }));
-        if (!recordings.length) library.add(new Option('저장된 전문가 기록 없음',''));
+        if (!recordings.length) library.add(new Option('저장된 '+title+' 기록 없음',''));
         library.disabled = $('load-expert').disabled = !recordings.length;
         $('saved-experts').showModal();
     } catch (err) { setStatus(err.message,true); }
-});
+}));
 $('close-experts').addEventListener('click', () => $('saved-experts').close());
 $('saved-experts-form').addEventListener('submit', async event => {
     event.preventDefault();
@@ -606,7 +612,7 @@ $('saved-experts-form').addEventListener('submit', async event => {
     jobMode = mode;
     busy = true; buttons(); stopPlayback();
     try {
-        await api('/api/select-expert', { mode, recording_id });
+        await api('/api/select-'+archiveRole, { mode, recording_id });
     } catch (err) {
         mode = previous;
         busy = false; buttons(); setStatus(err.message,true);

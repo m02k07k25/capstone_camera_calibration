@@ -3,7 +3,7 @@ import numpy as np
 
 from capstone_imu.real.quality import (interpolation_coverage,valid_window_starts,filter_valid_runs,
                                      find_initial_static,relative_rotation_valid)
-from capstone_imu.real.quality import latch_invalid_after_failure
+from capstone_imu.real.quality import find_preamble_static, latch_invalid_after_failure
 from scipy.spatial.transform import Rotation
 
 
@@ -14,7 +14,7 @@ class RealQualityTest(unittest.TestCase):
 
     def test_gross_relative_rotation_mask_is_world_frame_invariant(self):
         first=np.broadcast_to(np.eye(3),(3,3,3)).copy()
-        second=Rotation.from_euler('x',[0,80,170],degrees=True).as_matrix()
+        second=Rotation.from_euler('x',[[0],[80],[170]],degrees=True).as_matrix()
         good,_=relative_rotation_valid(first,second)
         np.testing.assert_array_equal(good,[True,True,False])
         world=Rotation.from_euler('xyz',[50,-30,90],degrees=True).as_matrix()
@@ -40,6 +40,20 @@ class RealQualityTest(unittest.TestCase):
     def test_later_raised_arm_plateau_cannot_be_used_as_initial_npose(self):
         t=np.arange(-2,4,.02);gyro=np.ones((len(t),3))*.5;gyro[t>1]=0
         with self.assertRaises(ValueError):find_initial_static([(t,gyro)])
+
+    def test_guided_preamble_allows_late_neutral_pose_but_rejects_raised_arm(self):
+        t = np.arange(0, 5, .02)
+        gyro = np.zeros((len(t), 3))
+        gyro[t < 1.3, 0] = .5
+        reference = np.array([0., 0., 1.])
+        accel = np.tile(reference, (len(t), 1))
+        late_neutral = (t, gyro, accel, reference)
+        start, end = find_preamble_static([late_neutral] * 8, 3.)
+        self.assertGreater(start, 1.3)
+        self.assertLess(end, 3.)
+        raised_arm = (t, gyro, np.tile([1., 0., 0.], (len(t), 1)), reference)
+        self.assertIsNone(find_preamble_static([late_neutral] * 7 + [raised_arm], 3.))
+        self.assertIsNone(find_preamble_static([late_neutral] * 8, 1.3))
 
     def test_only_short_bracketed_holes_are_usable(self):
         source=np.array([0.,.02,.06,1.,1.02])

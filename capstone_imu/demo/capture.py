@@ -72,7 +72,7 @@ def configure_cpu():
 
 
 @lru_cache(maxsize=3)
-def prepared_imu_input(session, source_revision, calibration_path, calibration_revision):
+def prepared_imu_input(session, source_revision, calibration_path, calibration_revision, preamble_s=None):
     """Keep preprocessed inputs for a few recent takes, keyed by raw/calibration revisions."""
     from capstone_imu.real.multisession_prepare import SMPL_AXES, MAPPING, load_imu_streams, prepare_imu_inputs
 
@@ -82,23 +82,28 @@ def prepared_imu_input(session, source_revision, calibration_path, calibration_r
     mounts = {name:np.asarray(sensor['R_bone_to_sensor']) for name,sensor in cal['sensors'].items()}
     ups = {name:np.asarray(sensor['reference_up_sensor']) for name,sensor in cal['sensors'].items()}
     axes = {**SMPL_AXES,'left_hand':(18,20),'right_hand':(19,21)}
-    streams = load_imu_streams(session)
+    streams = load_imu_streams(session, preamble_s=preamble_s, reference_ups=ups)
     q, features, _, coverage, *_ = prepare_imu_inputs(streams,mounts,ups,axes)
     return q, features, coverage.all(axis=1)
 
 
-def imu_clip(session, start, end, settings, status):
+def imu_clip(session, start, end, settings, status, *, preamble_s=None):
     import torch
     from capstone_imu.core.imu_smpl24 import forward_kinematics, rest_joints_to_offsets
     from capstone_imu.inference.predictor import predict_sequence
-    from capstone_imu.real.quality import contiguous_ranges
+    from capstone_imu.real.quality import InitialStaticError, contiguous_ranges
     from capstone_imu.real.smpl_template import SMPL_NEUTRAL_REST_JOINTS
 
     calibration_path = Path(settings['imu_calibration']).resolve()
     calibration_revision = digest(calibration_path)
     source_revision = tuple(file_revision(session/name) for name in ('session.json','imu_raw.csv'))
     status('초기 차렷 자세와 IMU 신호를 보정 중입니다.')
-    q, features, valid = prepared_imu_input(session.resolve(), source_revision, calibration_path, calibration_revision)
+    try:
+        q, features, valid = prepared_imu_input(session.resolve(), source_revision, calibration_path,
+                                               calibration_revision, preamble_s)
+    except InitialStaticError as exc:
+        raise ValueError('녹화 시작 부분에서 IMU 기준 자세를 찾지 못했습니다. '
+                         '동기화 대기부터 첫 3초 동안 양팔을 내린 채 차렷을 유지하고 다시 녹화하세요.') from exc
     keep = (q>=start) & (q<end)
     q, features, valid = q[keep], features[keep], valid[keep]
     model_path = Path(settings['imu_model'])
@@ -135,6 +140,9 @@ def camera_clip(session, start, end, mode, settings, status, calibration_path=No
     if not a:
         raise ValueError('카메라 A 영상에 프레임이 없습니다.')
     origin = meta.get('start_monotonic_ns') or a[0]['grab_end_ns']
+    if 'clock' not in meta and str(meta.get('session_id', '')).startswith('camera_'):
+        # Older camera-only demo takes could record the start on a different PC clock.
+        origin = a[0]['grab_start_ns']
     projection = None
     if stereo:
         if calibration_path is None and meta.get('demo_stereo_sha256'):
@@ -154,7 +162,9 @@ def camera_clip(session, start, end, mode, settings, status, calibration_path=No
             selected.append((t,pair))
             last = t
     if len(selected) < 9:
-        raise ValueError('선택 구간에 카메라 프레임이 부족합니다. 두 카메라 모드에서는 동기화된 프레임이 필요합니다.')
+        observed = '동기화된 카메라 쌍' if stereo else '카메라 A 프레임'
+        raise ValueError(f'선택 구간({start:g}~{end:g}초)에 {observed}이 부족합니다. '
+                         f'분석에 사용할 수 있는 프레임 {len(selected)}개 (최소 9개).')
     path = Path(settings['camera_model'])
     model_revision = digest(path)
     revision = model_revision
@@ -231,12 +241,12 @@ def record_camera_session(config, mode, duration, directory, status, stop, calib
         while not all(camera.ready.is_set() for camera in cameras):
             if stopping.is_set() or stop.wait(.05) or time.monotonic()>=deadline:
                 raise RuntimeError('카메라 준비가 끝나지 않았습니다.')
-        started = time.monotonic_ns()
+        started = time.perf_counter_ns()
         for camera in cameras:
             camera.start_ns = started
         recording.set()
         while not stop.wait(.12) and not stopping.is_set():
-            elapsed = (time.monotonic_ns()-started)*1e-9
+            elapsed = (time.perf_counter_ns()-started)*1e-9
             if elapsed>=duration:
                 break
             frames = [camera.snapshot()[1] for camera in cameras]
@@ -257,7 +267,8 @@ def record_camera_session(config, mode, duration, directory, status, stop, calib
     if stop.is_set():
         raise InterruptedError('기록을 취소했습니다.')
     metadata = dict(session_id=directory.name,camera_mode=mode,
-                    start_monotonic_ns=started, camera_names=[c.name for c in cameras])
+                    start_monotonic_ns=started, camera_names=[c.name for c in cameras],
+                    clock='host time.perf_counter_ns')
     if calibration_path is not None:
         preserved = directory/'stereo.npz'
         shutil.copyfile(calibration_path,preserved)
@@ -328,7 +339,7 @@ def live_clip(mode, settings, raw_directory, status, stop):
         session = record(config,CONFIG,duration=duration,preview=False,imu_only=True,stop_event=stop,on_progress=report)
         if stop.is_set():
             raise InterruptedError('기록을 취소했습니다.')
-        return imu_clip(session,PREAMBLE,duration,settings,status)
+        return imu_clip(session,PREAMBLE,duration,settings,status,preamble_s=PREAMBLE)
 
     camera = config['cameras']
     camera.update(a=settings['camera_a'],b=settings['camera_b'],backend=settings['camera_backend'])

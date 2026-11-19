@@ -20,7 +20,7 @@ from .pipeline import features_from
 from .prepare import world_from_npose
 from .quality import (contiguous_ranges,filter_valid_runs,interpolation_coverage,valid_window_starts,
                       find_initial_static,relative_rotation_valid)
-from .quality import latch_invalid_after_failure
+from .quality import InitialStaticError, find_preamble_static, latch_invalid_after_failure
 from .session import index_session_folders, load_session
 from .windowing import fragment_windows
 from .smpl_template import SMPL_NEUTRAL_REST_JOINTS as REST
@@ -76,7 +76,7 @@ def cache_stream(folder_text):
     return folder.name
 
 
-def load_imu_streams(folder):
+def load_imu_streams(folder, *, preamble_s=None, reference_ups=None):
     """Read an original synchronized recording and recover sensor-relative rotations."""
     meta=json.loads((folder/'session.json').read_text())
     if any(v.get('gyro_fs_dps')!=1000 or v.get('accel_fs_g')!=8 for v in meta['imu_nodes'].values()):
@@ -89,7 +89,18 @@ def load_imu_streams(folder):
     shift=(session.origin_ns-meta['start_monotonic_ns'])*1e-9
     for node in session.nodes.values():node.time_s=node.time_s+shift
     session.origin_ns=meta['start_monotonic_ns']
-    static=find_initial_static([(n.time_s,n.gyro) for n in session.nodes.values()])
+    try:
+        static = find_initial_static([(node.time_s, node.gyro) for node in session.nodes.values()])
+    except InitialStaticError:
+        if preamble_s is None or reference_ups is None:
+            raise
+        guided_streams = []
+        for name, node_id in MAPPING.items():
+            node = session.nodes[node_id]
+            guided_streams.append((node.time_s, node.gyro, node.accel, reference_ups[name]))
+        static = find_preamble_static(guided_streams, preamble_s)
+        if static is None:
+            raise
     payload={'origin_ns':np.array(session.origin_ns,dtype=np.int64),
              'duration_s':np.array((meta['stop_monotonic_ns']-session.origin_ns)*1e-9),
              'static_window':np.array(static),'stream_schema_version':np.array(3)}

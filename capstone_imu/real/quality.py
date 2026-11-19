@@ -45,6 +45,19 @@ def valid_window_starts(valid, window=250, stride=125):
     return np.asarray(starts,dtype=np.int64)
 
 
+class InitialStaticError(ValueError):
+    """No usable initial neutral-pose interval was observed."""
+
+
+def _quiet_mask(streams, q, threshold_rad_s):
+    covered = np.ones(len(q), bool)
+    motion = np.zeros(len(q))
+    for t, gyro in streams:
+        covered &= interpolation_coverage(t, q, .10)
+        motion = np.maximum(motion, np.interp(q, t, np.linalg.norm(gyro, axis=1)))
+    return covered & (median_filter(motion, size=5, mode='nearest') < threshold_rad_s)
+
+
 def find_initial_static(streams,threshold_rad_s=.10):
     """Find the actual quiet N-pose interval at recording onset, using IMUs only.
 
@@ -53,12 +66,7 @@ def find_initial_static(streams,threshold_rad_s=.10):
     (e.g. a held raised arm) as if it were the known initial N-pose.
     """
     q=np.arange(-2.,2.51,.02)
-    covered=np.ones(len(q),bool);motion=np.zeros(len(q))
-    for t,gyro in streams:
-        covered&=interpolation_coverage(t,q,.10)
-        speed=np.linalg.norm(gyro,axis=1)
-        motion=np.maximum(motion,np.interp(q,t,speed))
-    quiet=covered&(median_filter(motion,size=5,mode='nearest')<threshold_rad_s)
+    quiet = _quiet_mask(streams, q, threshold_rad_s)
     candidates=[]
     for a,b in contiguous_ranges(quiet):
         begin,end=q[a]+.06,q[b-1]-.06
@@ -74,9 +82,33 @@ def find_initial_static(streams,threshold_rad_s=.10):
                 speed=np.interp(prior,t,np.linalg.norm(gyro,axis=1))
                 excursion=max(excursion,float(speed.sum()*.02))
             if excursion<=np.radians(10):candidates.append((begin+.1,begin,end))
-    if not candidates:raise ValueError('No sufficiently long quiet interval at or immediately before the known initial N-pose')
+    if not candidates:raise InitialStaticError('No sufficiently long quiet interval at or immediately before the known initial N-pose')
     _,begin,end=min(candidates)
     return (float(max(begin,-1.5)),float(min(end,1.5)))
+
+
+def find_preamble_static(streams, preamble_s):
+    """Look for a stationary pose compatible with calibration inside a guided countdown."""
+    q = np.arange(0., preamble_s, .02)
+    quiet = _quiet_mask([(t, gyro) for t, gyro, _, _ in streams], q, .10)
+    # A motion pause is useful only if gravity agrees with each sensor's neutral pose.
+    min_cosine = np.cos(np.radians(35))
+    candidates = []
+    for a, b in contiguous_ranges(quiet):
+        begin, end = float(q[a] + .06), float(q[b-1] - .06)
+        if end - begin < .4:
+            continue
+        for t, _, accel, reference in streams:
+            samples = accel[(t >= begin) & (t <= end)]
+            if len(samples) < 15:
+                break
+            up = samples.mean(axis=0)
+            norm_product = np.linalg.norm(up) * np.linalg.norm(reference)
+            if not (norm_product > 0 and np.dot(up, reference) / norm_product >= min_cosine):
+                break
+        else:
+            candidates.append((begin, end))
+    return max(candidates, key=lambda band: band[1] - band[0], default=None)
 
 
 def relative_rotation_valid(first,second,max_deg=120.):

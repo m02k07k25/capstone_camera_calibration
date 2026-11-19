@@ -248,6 +248,74 @@ class MotionDemoTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Duplicate session ID session_same'):
                 index_session_folders(root)
 
+    def test_stereo_replays_full_take_by_default_and_can_enable_alignment(self):
+        times = np.linspace(0., 8., 401)
+        theta = np.radians(100 * np.sin(np.pi * np.clip((times - 2.) / 3., 0., 1.)))
+        points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+        arm = np.stack((np.sin(theta), np.cos(theta), np.zeros(len(theta))), axis=1)
+        points[:, 1] = points[:, 0] + arm
+        points[:, 2] = points[:, 0] + 2 * arm
+        clip = Clip('stereo', 'same', 'sample', times, points, np.ones(points.shape[:2], dtype=bool))
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            demo = Demo(root/'demo', root/'sessions')
+            for role in ('expert', 'user'):
+                clip.save(demo.path('stereo', role))
+            state = demo.state('stereo')
+            self.assertFalse(state['aligned'])
+            self.assertEqual(state['clips']['expert']['replay_range_s'], [0., 8.])
+            demo.save_settings({**demo.settings, 'stereo_comparison_range': 'aligned'})
+            state = demo.state('stereo')
+            self.assertTrue(state['aligned'])
+            self.assertLess(state['clips']['expert']['duration_s'], 4.)
+            self.assertEqual(state['clips']['expert']['selected_duration_s'], 8.)
+
+    def test_stereo_display_interpolates_brief_gaps_without_scoring_them(self):
+        times = np.linspace(0., 4., 121)
+        points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+        expert = Clip('stereo', 'same', 'expert', times, points, np.ones(points.shape[:2], dtype=bool))
+        valid = expert.valid.copy()
+        valid[10:14, 2] = False
+        valid[40:60, 2] = False
+        user = replace(expert, valid=valid)
+        output = clip_payload(user)
+        self.assertTrue(output['interpolated_frames'][11])
+        self.assertIsNotNone(output['frames'][11][2])
+        self.assertIsNone(output['frames'][45][2])
+        left_wrist = next(row for row in compare(expert, user)['rows'] if row['landmark'] == 2)
+        self.assertIsNone(left_wrist['cues'][11])
+
+    def test_feedback_can_ignore_small_differences_without_changing_metrics(self):
+        expert, user = self.clip(self.pose), self.clip(self.pose)
+        user.points[:, 2, 0] += .07
+        strict = compare(expert, user, feedback_level='strict')['rows'][4]
+        relaxed = compare(expert, user, feedback_level='relaxed')['rows'][4]
+        self.assertEqual(strict['direction'], 'right')
+        self.assertEqual(relaxed['direction'], 'hold')
+        self.assertEqual(strict['mean'], relaxed['mean'])
+
+    def test_user_recordings_are_archived_and_reopen_after_restart(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            first_app = Demo(root/'demo', root/'sessions')
+            legacy = replace(self.clip(self.pose), label='old take')
+            legacy.save(first_app.path('stereo', 'user'))
+            demo = Demo(root/'demo', root/'sessions')
+            for label in ('first take', 'second take'):
+                clip = replace(self.clip(self.pose), label=label)
+                with patch('capstone_imu.demo.app.live_clip', return_value=clip):
+                    demo.begin('stereo', 'user', 'live')
+                    demo.worker.join(5)
+                    self.assertIsNone(demo.job['error'])
+
+            restarted = Demo(root/'demo', root/'sessions')
+            entries = {item['name']: item['id'] for item in restarted.recordings('stereo', 'user')}
+            self.assertEqual(set(entries), {'old take', 'first take', 'second take'})
+            restarted.select_user('stereo', entries['first take'])
+            self.assertEqual(restarted.state('stereo')['clips']['user']['saved_name'], 'first take')
+            self.assertEqual(len(restarted.recordings('stereo', 'user')), 3)
+
     def test_named_expert_recordings_preserve_older_takes_and_reload(self):
         with TemporaryDirectory() as temp:
             directory = Path(temp)

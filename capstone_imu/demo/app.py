@@ -16,16 +16,16 @@ import webbrowser
 
 import numpy as np
 
-from .capture import (ML, CONFIG, SESSION_DIR, IMU_MODEL, IMU_CALIBRATION, CAMERA_MODEL,
+from .capture import (ML, CONFIG, SESSION_DIR, IMU_MODEL, IMU_CALIBRATION, CAMERA_MODEL, PREAMBLE,
                       check_collection, collect_session, configure_cpu, imu_clip, camera_clip, live_clip)
-from .motion import Clip, align_motion_start, clip_payload, compare
+from .motion import Clip, FEEDBACK_TOLERANCES, align_motion_start, clip_payload, compare
 from config.settings import load_config, write_json
 
 ASSETS = Path(__file__).with_name('web')
 MODES = {'imu', 'mono', 'stereo'}
 ROLES = {'expert', 'user'}
 RECORD_ID = re.compile(r'[0-9a-f]{32}')
-LEGACY_EXPERT_ID = '0' * 32
+LEGACY_RECORDING_ID = '0' * 32
 STATIC_FILES = {
     '/': ('index.html','text/html; charset=utf-8'),
     '/settings': ('settings.html','text/html; charset=utf-8'),
@@ -39,6 +39,7 @@ def defaults():
     config = load_config(CONFIG)
     cams = config['cameras']
     return dict(duration_s=8., serial_port=config['gateway']['port'],
+        feedback_level='relaxed', stereo_comparison_range='full',
         camera_a=cams['a'],camera_b=cams['b'],camera_backend=cams['backend'] if sys.platform=='win32' else 'auto',
         mono_width=640,mono_height=480,stereo_width=cams['width'],stereo_height=cams['height'],
         stereo_calibration='',camera_model=str(CAMERA_MODEL),
@@ -59,6 +60,10 @@ def validate_settings(data):
                 raise ValueError(f'장치 번호 또는 해상도가 잘못되었습니다: {key}')
         elif not isinstance(value,str) or (not value.strip() and key!='stereo_calibration') or len(value)>4096:
             raise ValueError(f'설정값이 비어 있거나 잘못되었습니다: {key}')
+    if data['feedback_level'] not in FEEDBACK_TOLERANCES:
+        raise ValueError('피드백 민감도를 확인하세요.')
+    if data['stereo_comparison_range'] not in ('full', 'aligned'):
+        raise ValueError('카메라 2대 비교 구간을 확인하세요.')
     if data['camera_backend'] not in ('auto','dshow','msmf'):
         raise ValueError('카메라 연결 방식을 확인하세요.')
     return data
@@ -103,54 +108,70 @@ class Demo:
         self.collection_duration = None
         self.stop = threading.Event()
         self.worker = None
+        for mode in MODES:
+            self.preserve_legacy_recording(mode, 'user')
 
     def path(self, mode, role):
         return self.directory/f'{mode}_{role}.npz'
 
-    def expert_directory(self, mode):
-        return self.directory/'experts'/mode
+    def recording_directory(self, mode, role):
+        return self.directory / ('experts' if role == 'expert' else 'users') / mode
 
-    def expert_recordings(self, mode):
+    def recordings(self, mode, role):
         recordings = []
-        for path in self.expert_directory(mode).glob('*.npz'):
+        for path in self.recording_directory(mode, role).glob('*.npz'):
             if RECORD_ID.fullmatch(path.stem):
                 with np.load(path, allow_pickle=False) as data:
                     name = json.loads(str(data['metadata']))['saved_name']
                 recordings.append(dict(id=path.stem, name=name, saved_at=path.stat().st_mtime))
         return sorted(recordings, key=lambda recording: recording['saved_at'], reverse=True)
 
+    def expert_recordings(self, mode):
+        return self.recordings(mode, 'expert')
+
     def select_expert(self, mode, recording_id):
+        self.select_recording(mode, 'expert', recording_id)
+
+    def select_user(self, mode, recording_id):
+        self.select_recording(mode, 'user', recording_id)
+
+    def select_recording(self, mode, role, recording_id):
         if mode not in MODES or not isinstance(recording_id, str) or not RECORD_ID.fullmatch(recording_id):
-            raise ValueError('불러올 전문가 기록을 선택하세요.')
+            raise ValueError('저장된 기록을 선택하세요.')
         with self.lock:
             if self.job['running']:
-                raise ValueError('기록과 분석이 끝난 뒤 전문가 기록을 불러오세요.')
-            path = self.expert_directory(mode)/f'{recording_id}.npz'
+                raise ValueError('기록과 분석이 끝난 뒤 저장된 기록을 불러오세요.')
+            path = self.recording_directory(mode, role) / f'{recording_id}.npz'
             if not path.is_file():
-                raise ValueError('저장된 전문가 기록을 찾을 수 없습니다.')
+                raise ValueError('저장된 기록을 찾을 수 없습니다.')
             clip = Clip.load(path)
-            clip.save(self.path(mode, 'expert'))
-            self.job.update(message=f'「{clip.saved_name}」을 불러왔습니다.', error=None, mode=mode, role='expert',
+            self.preserve_legacy_recording(mode, role)
+            if role == 'user':
+                # Explicitly selecting a user take pairs it with the displayed expert.
+                expert = self.path(mode, 'expert')
+                clip.list_item = Clip.load(expert).list_item if expert.is_file() else None
+            clip.save(self.path(mode, role))
+            self.job.update(message=f'「{clip.saved_name}」을 불러왔습니다.', error=None, mode=mode, role=role,
                             revision=self.job['revision']+1)
 
-    def preserve_legacy_expert(self, mode):
-        archive = self.expert_directory(mode)
-        legacy = archive/f'{LEGACY_EXPERT_ID}.npz'
-        active = self.path(mode, 'expert')
+    def preserve_legacy_recording(self, mode, role):
+        archive = self.recording_directory(mode, role)
+        legacy = archive / f'{LEGACY_RECORDING_ID}.npz'
+        active = self.path(mode, role)
         if active.is_file() and not legacy.exists():
             previous = Clip.load(active)
-            if previous.saved_name is None and previous.list_item is None:
+            if previous.saved_name is None and (role == 'user' or previous.list_item is None):
                 archive.mkdir(parents=True, exist_ok=True)
                 previous.saved_name = previous.label
                 previous.save(legacy)
 
-    def save_expert(self, mode, clip, save_name):
-        self.preserve_legacy_expert(mode)
-        archive = self.expert_directory(mode)
+    def save_recording(self, mode, role, clip, save_name):
+        self.preserve_legacy_recording(mode, role)
+        archive = self.recording_directory(mode, role)
         archive.mkdir(parents=True, exist_ok=True)
         clip.saved_name = save_name or clip.label
-        clip.save(archive/f'{uuid4().hex}.npz')
-        clip.save(self.path(mode, 'expert'))
+        clip.save(archive / f'{uuid4().hex}.npz')
+        clip.save(self.path(mode, role))
 
     def sessions_for(self, mode):
         files = {'imu':('imu_raw.csv',), 'mono':('camera_a.avi','camera_a_frames.csv'),
@@ -231,7 +252,8 @@ class Demo:
             del clips['user']
         selected = clips
         aligned = False
-        if set(clips) == ROLES and clips['expert'].signature == clips['user'].signature:
+        use_alignment = mode != 'stereo' or self.settings['stereo_comparison_range'] == 'aligned'
+        if use_alignment and set(clips) == ROLES and clips['expert'].signature == clips['user'].signature:
             candidates = {role: align_motion_start(clip) for role, clip in clips.items()}
             aligned = all(candidates[role] is not clips[role] for role in ROLES)
             if aligned:
@@ -246,7 +268,7 @@ class Demo:
         result, warning = None, None
         if set(clips)==ROLES:
             try:
-                result = compare(clips['expert'],clips['user'])
+                result = compare(clips['expert'], clips['user'], feedback_level=self.settings['feedback_level'])
             except ValueError as error:
                 warning = str(error)
         return dict(clips=payload, result=result, warning=warning, experts=self.expert_recordings(mode),
@@ -259,6 +281,8 @@ class Demo:
                 raise ValueError('기록과 분석이 끝난 뒤 설정을 저장하세요.')
             write_json(self.settings_path,changed)
             self.settings = changed
+            self.job.update(message='설정을 저장했습니다.', error=None, mode=None,
+                            revision=self.job['revision']+1)
 
     def connect_collection(self):
         with self.lock:
@@ -400,19 +424,21 @@ class Demo:
             if session is None:
                 clip = live_clip(mode,settings,self.directory/'recordings',status,self.stop)
             elif mode=='imu':
-                clip = imu_clip(session,start,end,settings,status)
+                if session.resolve().is_relative_to((self.directory/'recordings').resolve()):
+                    clip = imu_clip(session,start,end,settings,status,preamble_s=PREAMBLE)
+                else:
+                    clip = imu_clip(session,start,end,settings,status)
             else:
                 clip = camera_clip(session,start,end,mode,settings,status)
             # Only commit after the complete take can be rendered.
             clip_payload(clip)
             status('기록을 저장 중입니다.')
             clip.list_item = list_item
-            if role == 'expert' and list_item is None:
-                self.save_expert(mode, clip, save_name)
-            else:
-                if role == 'expert':
-                    self.preserve_legacy_expert(mode)
+            if role == 'expert' and list_item is not None:
+                self.preserve_legacy_recording(mode, role)
                 clip.save(self.path(mode, role))
+            else:
+                self.save_recording(mode, role, clip, save_name)
         except Exception as exc:
             error = str(exc) or type(exc).__name__
         finally:
@@ -467,6 +493,8 @@ class Handler(BaseHTTPRequestHandler):
                 output = app.session_catalog(mode)
             elif url.path=='/api/experts':
                 output = app.expert_recordings(mode)
+            elif url.path=='/api/users':
+                output = app.recordings(mode, 'user')
             elif url.path=='/api/lists':
                 output = app.list_catalog(mode)
             else:
@@ -499,6 +527,8 @@ class Handler(BaseHTTPRequestHandler):
                 app.begin_collection(**data)
             elif self.path=='/api/select-expert':
                 app.select_expert(**data)
+            elif self.path=='/api/select-user':
+                app.select_user(**data)
             elif self.path=='/api/settings':
                 app.save_settings(data)
             elif self.path=='/api/save-list':

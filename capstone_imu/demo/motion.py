@@ -17,6 +17,12 @@ FEEDBACK = ((0, "왼쪽 어깨"), (3, "오른쪽 어깨"), (1, "왼쪽 팔꿈치
 SAMPLE_COUNT = 121
 MIN_COMPARABLE_SAMPLES = 25
 MAX_DISPLAY_GAP_S = 2.
+MAX_STEREO_DISPLAY_GAP_S = .35
+FEEDBACK_TOLERANCES = {
+    'strict': (2., 5., .04),
+    'balanced': (7., 12., .08),
+    'relaxed': (10., 15., .12),
+}
 
 
 @dataclass
@@ -198,6 +204,20 @@ def clip_payload(clip):
             points[first:last] = points[anchor]
             valid[first:last] = valid[anchor]
             held[first:last] = True
+    elif clip.mode == 'stereo':
+        for joint in range(valid.shape[1]):
+            missing = ~valid[:, joint]
+            for first, last in np.flatnonzero(np.diff(missing, prepend=False, append=False)).reshape(-1, 2):
+                if first == 0 or last == len(times):
+                    continue
+                span = times[last] - times[first-1]
+                if span > MAX_STEREO_DISPLAY_GAP_S:
+                    continue
+                fraction = (times[first:last] - times[first-1]) / span
+                before, after = points[first-1, joint], points[last, joint]
+                points[first:last, joint] = before + fraction[:, None] * (after - before)
+                valid[first:last, joint] = True
+                interpolated[first:last] = True
     frames = [[point.round(4).tolist() if good else None for point,good in zip(frame,mask)]
               for frame,mask in zip(points,valid)]
     return dict(label=clip.label, saved_name=clip.saved_name, duration_s=round(float(times[-1]),2),
@@ -216,24 +236,26 @@ def direction_cue(vector, subject):
     return dict(direction=direction, instruction=f'{subject} {word}')
 
 
-def correction_cue(joint, difference, direction_error, upper_delta, wrist_delta):
-    if joint == 2 and np.linalg.norm(wrist_delta) >= .04:
+def correction_cue(joint, difference, direction_error, upper_delta, wrist_delta, tolerance):
+    angle_limit, direction_limit, wrist_limit = tolerance
+    if joint == 2 and np.linalg.norm(wrist_delta) >= wrist_limit:
         return direction_cue(wrist_delta, '손목을')
-    if joint == 1 and abs(difference) >= 2.:
+    if joint == 1 and abs(difference) >= angle_limit:
         if difference < 0:
             return dict(direction='bend', instruction='팔꿈치를 더 굽히기')
         return dict(direction='extend', instruction='팔꿈치를 더 펴기')
     if joint == 0:
-        if abs(difference) >= 2.:
+        if abs(difference) >= angle_limit:
             if difference < 0:
                 return dict(direction='up', instruction='팔을 더 올리기')
             return dict(direction='down', instruction='팔을 조금 내리기')
-        if direction_error >= 5.:
+        if direction_error >= direction_limit:
             return direction_cue(upper_delta, '팔을')
     return dict(direction='hold', instruction='자세 유지')
 
 
-def compare(expert: Clip, user: Clip):
+def compare(expert: Clip, user: Clip, *, feedback_level='strict'):
+    tolerance = FEEDBACK_TOLERANCES[feedback_level]
     if expert.mode!=user.mode or expert.signature!=user.signature:
         raise ValueError('같은 입력 모드와 보정 설정으로 기록한 동작끼리 비교할 수 있습니다.')
     _, ep, ev = sample_clip(expert)
@@ -263,7 +285,7 @@ def compare(expert: Clip, user: Clip):
         cues = [None] * SAMPLE_COUNT
         for frame in observed:
             cues[frame] = correction_cue(joint, diff[frame], direction_errors[frame, side],
-                                         upper_delta[frame, side], wrist_delta[frame, side])
+                                         upper_delta[frame, side], wrist_delta[frame, side], tolerance)
         row = dict(landmark=landmark, name=name, used_frames=len(observed), cues=cues)
         if len(observed) >= MIN_COMPARABLE_SAMPLES:
             # P90 avoids selecting an isolated spike. The example is the actual

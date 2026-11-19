@@ -24,7 +24,7 @@
       <article class="take expert">
         <div class="take-heading"><h2><span class="take-dot"></span>전문가</h2><span id="expert-info" class="take-info">기준 동작</span></div>
         <div class="viewport"><canvas id="expert-canvas" width="520" height="232" aria-label="전문가 자세"></canvas><img id="expert-preview" alt="전문가 카메라 미리보기" hidden><p id="expert-empty">전문가 동작을 기록하세요.</p></div>
-        <div class="take-actions"><button class="record primary" id="record-expert-button" data-live="expert">전문가 기록</button><button class="subtle record" id="open-experts">전문가 불러오기</button><button class="subtle record" data-import="expert">세션 불러오기</button><button class="subtle record" id="open-lists">리스트</button></div>
+        <div class="take-actions"><button class="record primary" id="record-expert-button" data-live="expert">전문가 기록</button><button class="subtle record" id="open-experts" data-archive="expert">전문가 불러오기</button><button class="subtle record" data-import="expert">세션 불러오기</button><button class="subtle record" id="open-lists">리스트</button></div>
         <div class="list-nav" id="active-list" aria-label="전문가 리스트" hidden>
           <button class="subtle" id="list-previous" type="button">이전</button>
           <span id="active-list-label"></span>
@@ -34,7 +34,7 @@
       <article class="take user" id="user-take">
         <div class="take-heading"><h2><span class="take-dot"></span>사용자</h2><span id="user-info" class="take-info">따라 한 동작</span></div>
         <div class="viewport"><canvas id="user-canvas" width="520" height="232" aria-label="사용자 자세"></canvas><img id="user-preview" alt="사용자 카메라 미리보기" hidden><p id="user-empty">전문가 동작을 따라 기록하세요.</p></div>
-        <div class="take-actions"><button class="record primary" data-live="user" title="장치를 연결하고 사용자 동작을 기록합니다" disabled>연결</button><button class="subtle record" data-import="user" disabled>세션 불러오기</button></div>
+        <div class="take-actions"><button class="record primary" data-live="user" title="장치를 연결하고 사용자 동작을 기록합니다" disabled>연결</button><button class="subtle record" data-archive="user" disabled>사용자 불러오기</button><button class="subtle record" data-import="user" disabled>세션 불러오기</button></div>
       </article>
       <article class="take user" id="collect-take" hidden>
         <div class="take-heading"><h2><span class="take-dot"></span>원본 수집</h2><span id="collect-phase" class="take-info">대기</span></div>
@@ -84,7 +84,7 @@
   <dialog id="saved-experts" aria-labelledby="saved-experts-title">
     <div class="dialog-title"><h2 id="saved-experts-title">전문가 불러오기</h2><button class="subtle" type="button" id="close-experts" aria-label="닫기">✕</button></div>
     <form id="saved-experts-form">
-      <label>저장된 전문가 기록<select id="expert-library" required></select></label>
+      <label><span id="archive-label">저장된 전문가 기록</span><select id="expert-library" required></select></label>
       <button class="primary" id="load-expert" type="submit">불러오기</button>
     </form>
   </dialog>
