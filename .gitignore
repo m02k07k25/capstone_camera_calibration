@@ -21,6 +21,6 @@ outputs/*
 outputs/models/*
 !outputs/models/imu_fixed_demo_real42.pt
 synthetic_rehab_motions/
-data/
+/data/
 tmp/
 *.npz
