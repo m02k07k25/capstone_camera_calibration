@@ -17,7 +17,7 @@ import time
 
 import numpy as np
 
-from .motion import Clip
+from .motion import Clip, smpl_landmarks
 
 ML = Path(__file__).resolve().parents[2]
 PROJECT = next((path for path in (ML,*ML.parents) if (path/'collection'/'record.py').is_file()), ML)
@@ -28,7 +28,6 @@ IMU_MODEL = ML/'outputs/models/imu_fixed_demo_real42.pt'
 IMU_CALIBRATION = PROJECT/'config/common_mount_calibration.json'
 CONFIG = PROJECT/'config/collection.json'
 CAMERA_MODEL = PROJECT/'models/weights/yolo26n-pose.pt'
-SMPL_DRAW = [16,18,20,17,19,21,1,2,15]
 COCO_DRAW = [5,7,9,6,8,10,11,12,0]
 PREAMBLE = 3.
 
@@ -89,10 +88,8 @@ def prepared_imu_input(session, source_revision, calibration_path, calibration_r
 
 def imu_clip(session, start, end, settings, status, *, preamble_s=None):
     import torch
-    from capstone_imu.core.imu_smpl24 import forward_kinematics, rest_joints_to_offsets
     from capstone_imu.inference.predictor import predict_sequence
     from capstone_imu.real.quality import InitialStaticError, contiguous_ranges
-    from capstone_imu.real.smpl_template import SMPL_NEUTRAL_REST_JOINTS
 
     calibration_path = Path(settings['imu_calibration']).resolve()
     calibration_revision = digest(calibration_path)
@@ -118,10 +115,9 @@ def imu_clip(session, start, end, settings, status, *, preamble_s=None):
             observed[a:b] = True
     if not observed.any():
         raise ValueError('선택 구간에 8개 IMU가 1초 이상 함께 수신된 부분이 없습니다.')
-    offsets = rest_joints_to_offsets(torch.from_numpy(SMPL_NEUTRAL_REST_JOINTS))
-    points = forward_kinematics(torch.from_numpy(rotations),offsets).numpy()[:,SMPL_DRAW]
+    points = smpl_landmarks(rotations)
     return Clip('imu',revision+calibration_revision,session.name,q,points,
-                np.repeat(observed[:,None],len(SMPL_DRAW),axis=1),rotations)
+                np.repeat(observed[:,None],points.shape[1],axis=1),rotations)
 
 
 @lru_cache(maxsize=3)

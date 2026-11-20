@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from capstone_imu.demo.motion import Clip, align_motion_start, clip_payload, compare
+from capstone_imu.demo.motion import Clip, align_motion_start, clip_payload, compare, smpl_landmarks
 from capstone_imu.demo.app import Demo
 from capstone_imu.real.imu_preprocess import mahony
 from capstone_imu.real.session import GRAVITY, index_session_folders
@@ -56,7 +56,7 @@ class MotionDemoTests(unittest.TestCase):
         reference = self.clip(self.pose)
         changed = [point[:] for point in self.pose]
         changed[1:3] = [[1,-1,1],[1,-1,2]]
-        result = compare(reference,self.clip(changed))
+        result = compare(reference,self.clip(changed),match_timing=True)
         self.assertEqual(result['rows'][0]['mean'],0.)
         self.assertEqual(result['rows'][0]['direction_mean'],90.)
         self.assertNotEqual(result['rows'][0]['direction'], 'hold')
@@ -167,6 +167,76 @@ class MotionDemoTests(unittest.TestCase):
             self.assertEqual(row['mean'], 0.)
             self.assertEqual(row['used_frames'], result['sample_count'])
             self.assertTrue(all(cue['direction'] == 'hold' for cue in row['cues']))
+
+    def test_imu_gap_follows_joint_rotation_and_preserves_visible_arm_length(self):
+        times = np.linspace(0., 6., 121)
+        rotations = np.broadcast_to(np.eye(3), (len(times), 24, 3, 3)).copy()
+        rotations[:,0] = Rotation.from_euler('y', -90, degrees=True).as_matrix()
+        rotations[:,16] = Rotation.from_euler('z', (times - 3) * 50, degrees=True).as_matrix()
+        rotations[:,18] = Rotation.from_euler('z', times * 15, degrees=True).as_matrix()
+        points = smpl_landmarks(rotations)
+        observed = np.ones(points.shape[:2], dtype=bool)
+        reference = Clip('imu', 'same', 'expert', times, points, observed, rotations)
+
+        measured = observed.copy()
+        measured[38:88] = False
+        missing_rotations = rotations.copy()
+        missing_rotations[38:88] = np.eye(3)
+        user = replace(reference, label='user', points=smpl_landmarks(missing_rotations), valid=measured,
+                       local_rotations=missing_rotations)
+
+        payload = clip_payload(user)
+        rendered = np.asarray(payload['frames'])
+        reference_frames = np.asarray(clip_payload(reference)['frames'])
+        self.assertTrue(all(payload['interpolated_frames'][38:88]))
+        np.testing.assert_allclose(rendered, reference_frames, atol=2e-4)
+        straight = (rendered[37, 2] + rendered[88, 2]) / 2
+        self.assertGreater(np.linalg.norm(rendered[62, 2] - straight), .05)
+        self.assertIsNone(compare(reference, user, match_timing=True)['rows'][0]['cues'][62])
+        self.assertFalse(user.valid[38:88].any())
+        np.testing.assert_array_equal(user.local_rotations[38:88], np.broadcast_to(np.eye(3), (50,24,3,3)))
+
+        long_gap = observed.copy()
+        long_gap[30:96] = False
+        long_replay = clip_payload(replace(reference, valid=long_gap))
+        self.assertTrue(all(long_replay['held_frames'][30:96]))
+
+    def test_pose_matching_handles_different_paces_and_keeps_both_recordings(self):
+        times = np.linspace(0., 8., 401)
+
+        def take(name, landmarks, peak=110.):
+            phase = np.interp(times, landmarks, [0., 0., .5, .5, 1., 1.])
+            theta = np.radians(peak * np.sin(np.pi * phase))
+            arm = np.stack((np.sin(theta), np.cos(theta), np.zeros(len(theta))), axis=1)
+            points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+            points[:,1] = points[:,0] + arm
+            points[:,2] = points[:,0] + 2 * arm
+            return Clip('imu', 'same', name, times, points, np.ones(points.shape[:2], dtype=bool))
+
+        expert = take('expert', [0., .6, 2.6, 2.62, 5., 8.])
+        timing = [0., 1.4, 4.5, 5.3, 6.5, 8.]
+        user = take('user', timing)
+        user.valid[(times >= 5.9) & (times <= 6.1)] = False
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            demo = Demo(root/'demo', root/'sessions')
+            expert.save(demo.path('imu','expert'))
+            user.save(demo.path('imu','user'))
+            state = demo.state('imu')
+            result = state['result']
+            for clip in state['clips'].values():
+                self.assertEqual(clip['replay_range_s'], [0., 8.])
+            self.assertTrue(np.all(np.diff(result['expert_frames']) >= 0))
+            expert_at_user_peak = result['expert_frames'][72] * 8 / 120
+            self.assertAlmostEqual(expert_at_user_peak, 2.6, delta=.5)
+            self.assertIsNone(result['rows'][0]['cues'][90])
+            same_progress_error = compare(expert, user)['rows'][0]['mean']
+            self.assertLess(result['rows'][0]['mean'], same_progress_error / 4)
+
+        shallow = compare(expert, take('user', timing, peak=65.), match_timing=True)['rows'][0]
+        self.assertEqual(shallow['direction'], 'up')
+        self.assertGreater(shallow['p90'], 25.)
 
     def test_guidance_uses_pose_at_each_progress_point(self):
         expert = self.clip(self.pose)

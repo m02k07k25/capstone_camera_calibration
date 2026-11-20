@@ -57,7 +57,7 @@
       <input id="scrub" type="range" min="0" max="120" value="0" aria-label="동작 진행률" disabled>
       <span id="progress">0.0초</span>
       <label class="playback-rate">배속
-        <select id="playback-rate" aria-label="전문가 기준 재생 속도" disabled>
+        <select id="playback-rate" aria-label="재생 속도" disabled>
           <option value="0.5">0.5×</option>
           <option value="0.75">0.75×</option>
           <option value="1" selected>1×</option>
@@ -71,7 +71,10 @@
       <h2 id="feedback-title">자세 피드백</h2>
       <div id="feedback-empty" class="feedback-empty">두 동작을 기록하면 관절별 차이를 볼 수 있습니다.</div>
       <div id="feedback" class="feedback-grid"></div>
-      <p id="comparison-note" class="comparison-note" hidden>화살표는 현재 진행률에서 움직일 방향입니다. 관절을 누르면 그 관절의 차이가 컸던 장면으로 이동합니다.</p>
+      <div id="comparison-controls" class="comparison-controls" hidden>
+        <button type="button" class="subtle" id="match-playback" aria-pressed="false">자세 맞춰 보기</button>
+        <p id="comparison-note" class="comparison-note"></p>
+      </div>
     </section>
   </main>
   <dialog id="record-expert" aria-labelledby="record-expert-title">

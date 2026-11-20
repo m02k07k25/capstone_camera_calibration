@@ -260,7 +260,7 @@ class Demo:
             del clips['user']
         selected = clips
         aligned = False
-        use_alignment = mode != 'stereo' or self.settings['stereo_comparison_range'] == 'aligned'
+        use_alignment = mode == 'stereo' and self.settings['stereo_comparison_range'] == 'aligned'
         if use_alignment and set(clips) == ROLES and clips['expert'].signature == clips['user'].signature:
             candidates = {role: align_motion_start(clip) for role, clip in clips.items()}
             aligned = all(candidates[role] is not clips[role] for role in ROLES)
@@ -276,7 +276,8 @@ class Demo:
         result, warning = None, None
         if set(clips)==ROLES:
             try:
-                result = compare(clips['expert'], clips['user'], feedback_level=self.settings['feedback_level'])
+                result = compare(clips['expert'], clips['user'], feedback_level=self.settings['feedback_level'],
+                                 match_timing=True)
             except ValueError as error:
                 warning = str(error)
         return dict(clips=payload, result=result, warning=warning, experts=self.expert_recordings(mode),

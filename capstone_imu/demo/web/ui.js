@@ -18,6 +18,7 @@ let collectionState = null;
 let sessionFolders = new Map();
 let feedbackArms = [];
 let playbackRate = Number($('playback-rate').value);
+let matchedPlayback = false;
 let savedLists = [], listSessions = new Map();
 let listDraft = {id:'', entries:[], dirty:false};
 let listSaving = false;
@@ -51,6 +52,7 @@ function buttons() {
     const collecting = jobMode === 'collect' && view === 'collect';
     const checking = collecting && ['checking','ready'].includes(collectionState?.phase);
     $('play').disabled = $('scrub').disabled = $('playback-rate').disabled = (busy && !collecting) || !state.clips.expert;
+    $('match-playback').disabled = busy || !state.result;
     $('collect-connect').disabled = busy;
     $('collect-start').disabled = !busy || !checking || collectionState.phase !== 'ready' || collectionStopping;
     $('collect-duration').disabled = busy && !checking;
@@ -61,6 +63,18 @@ function buttons() {
     $('active-list-label').textContent = active ? active.name+' · '+(active.index+1)+'/'+active.count : '';
     $('list-previous').disabled = busy || !active || active.index === 0;
     $('list-next').disabled = busy || !active || active.index+1 >= active.count;
+}
+
+function timelineDuration() {
+    const user = state.clips.user?.duration_s || 0;
+    return matchedPlayback ? user : Math.max(state.clips.expert?.duration_s || 0,user);
+}
+
+function playbackIndex(role, position) {
+    const clip = state.clips[role];
+    if (!clip) return position;
+    if (matchedPlayback) return role === 'expert' ? state.result.expert_frames[position] : position;
+    return Math.min(120,Math.round(position * timelineDuration() / clip.duration_s));
 }
 
 function draw(role) {
@@ -75,7 +89,7 @@ function draw(role) {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpi,0,0,dpi,0,0);
     ctx.clearRect(0,0,width,height);
-    const clip = state.clips[role], index = Number($('scrub').value);
+    const clip = state.clips[role], index = playbackIndex(role,Number($('scrub').value));
     const frame = clip ? clip.frames[index] : emptyPose;
     const scale = Math.min(height*.37,width*.21);
     const p = frame.map(point => point && [width*.5+point[0]*scale,height*.69+point[1]*scale]);
@@ -111,11 +125,26 @@ function draw(role) {
 
 function seek(value) {
     $('scrub').value = value;
-    const elapsed = (value/120*(state.clips.expert?.duration_s || 0)).toFixed(1)+'초';
+    const elapsed = (value/120*timelineDuration()).toFixed(1)+'초';
     $('progress').textContent = elapsed;
     $('scrub').setAttribute('aria-valuetext',elapsed);
     roles.forEach(draw);
     renderArmFeedback(value);
+    const expertTime = matchedPlayback &&
+        (playbackIndex('expert',value) / 120 * state.clips.expert.duration_s).toFixed(1)+'초';
+    $('comparison-note').textContent = matchedPlayback ? '전문가 '+expertTime+' · 사용자 '+elapsed
+        : '관절을 누르면 차이가 컸던 두 자세를 볼 수 있습니다.';
+}
+
+function setMatchedPlayback(enabled, userFrame = playbackIndex('user',Number($('scrub').value))) {
+    if (!state.result) return;
+    stopPlayback();
+    matchedPlayback = enabled;
+    const button = $('match-playback');
+    button.setAttribute('aria-pressed',String(enabled));
+    button.textContent = enabled ? '원본 재생 보기' : '자세 맞춰 보기';
+    const position = enabled ? userFrame : Math.round(userFrame * state.clips.user.duration_s / timelineDuration());
+    seek(position);
 }
 
 function node(tag, content, className) {
@@ -183,13 +212,13 @@ function drawCorrection(ctx, x, y, side, direction) {
 
 function renderArmFeedback(frame) {
     for (const panel of feedbackArms) {
-        const cues = panel.joints.map(joint => joint.row.cues[frame]);
-        const key = cues.map(cue => cue ? cue.direction+':'+cue.instruction : '').join('|')+'/'+activeJoint;
+        const cues = panel.joints.map(({row}) => matchedPlayback ? row.cues[frame] : row.instruction ? row : null);
+        const key = cues.map(cue => cue ? cue.direction+':'+cue.instruction : '').join('|')+'/'+activeJoint+'/'+matchedPlayback;
         if (panel.lastCue === key) continue;
         panel.lastCue = key;
         drawArmCue(panel, cues);
         panel.joints.forEach(({row, button, instruction}, index) => {
-            const text = cues[index]?.instruction || '이 장면의 자세 데이터 없음';
+            const text = cues[index]?.instruction || (matchedPlayback ? '이 장면의 자세 데이터 없음' : '비교할 자세 데이터 부족');
             if (instruction.textContent !== text) instruction.textContent = text;
             button.setAttribute('aria-pressed',String(row.landmark===activeJoint));
         });
@@ -203,10 +232,8 @@ function feedback() {
     const result = state.result;
     $('feedback-empty').hidden = Boolean(result);
     $('feedback-empty').textContent = state.warning || '두 동작을 기록하면 관절별 차이를 볼 수 있습니다.';
-    $('comparison-note').hidden = !result;
+    $('comparison-controls').hidden = !result;
     if (!result) return;
-    $('comparison-note').textContent = (state.aligned ? '동작 시작을 맞춘 비교 구간입니다.' : '불러온 구간의 같은 진행률을 비교합니다.')+
-        ' 관절을 누르면 차이가 컸던 장면으로 이동합니다.';
     for (const [arm, side] of [['왼팔',-1],['오른팔',1]]) {
         const panel = node('section','','arm-panel');
         panel.append(node('h3',arm));
@@ -226,9 +253,8 @@ function feedback() {
             button.append(node('strong',jointLabels[row.landmark % 3]),instruction);
             button.disabled = row.example_frame === undefined;
             button.addEventListener('click', () => {
-                stopPlayback();
                 activeJoint = row.landmark;
-                seek(row.example_frame);
+                setMatchedPlayback(true,row.example_frame);
             });
             list.append(button);
             return {row, button, instruction};
@@ -276,7 +302,7 @@ function showSessionFolders(entries, prefix = '') {
 }
 
 function playbackDurationMs() {
-    return state.clips.expert.duration_s*1000/playbackRate;
+    return timelineDuration()*1000/playbackRate;
 }
 
 function play(timestamp) {
@@ -301,6 +327,9 @@ async function refresh(autoplay = true) {
     const updated = await api('/api/state?mode='+requested);
     if (requested!==mode) return;
     state = updated;
+    matchedPlayback = false;
+    $('match-playback').textContent = '자세 맞춰 보기';
+    $('match-playback').setAttribute('aria-pressed','false');
     roles.forEach(role => {
         const clip = state.clips[role];
         const info = $(role+'-info');
@@ -672,6 +701,7 @@ $('collect-stop').addEventListener('click', async () => {
     }
 });
 $('scrub').addEventListener('input', event => { stopPlayback(); seek(Number(event.target.value)); });
+$('match-playback').addEventListener('click', () => setMatchedPlayback(!matchedPlayback));
 $('play').addEventListener('click', () => {
     if (playbackFrame === null) startPlayback();
     else stopPlayback();

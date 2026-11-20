@@ -12,11 +12,13 @@ import numpy as np
 # Nine shared landmarks in screen/body order.
 LANDMARKS = ("left_shoulder", "left_elbow", "left_wrist", "right_shoulder",
              "right_elbow", "right_wrist", "left_hip", "right_hip", "head")
+SMPL_DRAW = [16, 18, 20, 17, 19, 21, 1, 2, 15]
 FEEDBACK = ((0, "왼쪽 어깨"), (3, "오른쪽 어깨"), (1, "왼쪽 팔꿈치"),
             (4, "오른쪽 팔꿈치"), (2, "왼쪽 손목"), (5, "오른쪽 손목"))
 SAMPLE_COUNT = 121
 MIN_COMPARABLE_SAMPLES = 25
-MAX_DISPLAY_GAP_S = 2.
+MAX_LINEAR_DISPLAY_GAP_S = 2.
+MAX_SMPL_DISPLAY_GAP_S = 3.
 MAX_STEREO_DISPLAY_GAP_S = .35
 FEEDBACK_TOLERANCES = {
     'strict': (2., 5., .04),
@@ -166,7 +168,57 @@ def align_motion_start(clip):
                    local_rotations=rotations)
 
 
-def display_points(clip, points, valid):
+def smpl_landmarks(rotations):
+    import torch
+    from capstone_imu.core.imu_smpl24 import forward_kinematics, rest_joints_to_offsets
+    from capstone_imu.real.smpl_template import SMPL_NEUTRAL_REST_JOINTS
+
+    offsets = rest_joints_to_offsets(torch.from_numpy(SMPL_NEUTRAL_REST_JOINTS))
+    matrices = torch.as_tensor(rotations, dtype=offsets.dtype)
+    return forward_kinematics(matrices, offsets).numpy()[:, SMPL_DRAW]
+
+
+def smpl_gap_landmarks(clip, query):
+    """Bridge a missing interval using local rotations and observed boundary speeds."""
+    from scipy.spatial.transform import Rotation
+
+    rotations = clip.local_rotations
+    if rotations is None or rotations.shape != (len(clip.times), 24, 3, 3):
+        return None
+    times = clip.times - clip.times[0]
+    observed = clip.valid.all(axis=1) & np.isfinite(rotations).all(axis=(1, 2, 3))
+    known = np.flatnonzero(observed)
+    right = np.searchsorted(times[known], query[0])
+    if right == 0 or right == len(known):
+        return None
+    first, last = known[right-1:right+1]
+    span = times[last] - times[first]
+    if times[last] < query[-1] or span > MAX_SMPL_DISPLAY_GAP_S:
+        return None
+
+    before, after = rotations[first], rotations[last]
+    delta = Rotation.from_matrix(before.swapaxes(-1, -2) @ after).as_rotvec()
+    squared_angle = (delta * delta).sum(axis=1)
+
+    def slope(index, direction):
+        neighbor = index + direction
+        if 0 <= neighbor < len(times) and observed[neighbor]:
+            elapsed = abs(times[neighbor] - times[index])
+            if elapsed <= .1:
+                relative = rotations[index].swapaxes(-1, -2) @ rotations[neighbor]
+                step = direction * Rotation.from_matrix(relative).as_rotvec()
+                speed = (step * delta).sum(axis=1) / np.maximum(squared_angle * elapsed, 1e-9)
+                # Keep the Hermite progress monotone on the shortest rotation arc.
+                return np.clip(span * speed, 0., 3.)
+        return 0.
+
+    t = ((query - times[first]) / span)[:, None]
+    progress = t*t*(3-2*t) + t*(1-t)**2*slope(first, -1) - t*t*(1-t)*slope(last, 1)
+    increments = Rotation.from_rotvec((progress[..., None] * delta).reshape(-1, 3)).as_matrix()
+    return smpl_landmarks(before @ increments.reshape(len(query), 24, 3, 3))
+
+
+def display_points(clip, points, valid, observed):
     if clip.mode=='imu':
         points = points[..., [1, 2]].copy()
         points[..., 1] *= -1
@@ -174,37 +226,43 @@ def display_points(clip, points, valid):
         points = points[..., :2].copy()
     points[..., 0] *= -1
     torso = valid[:, [0, 3, 6, 7]].all(1)
+    measured_torso = observed[:, [0, 3, 6, 7]].all(1)
     anchor = (points[:, 6]+points[:, 7])/2
     lengths = np.linalg.norm((points[:, 0]+points[:, 3])/2-anchor,axis=-1)
-    observed = lengths[torso & (lengths>1e-6)]
-    scale = float(np.median(observed)) if len(observed) else 1.
-    center = np.median(anchor[torso],axis=0) if torso.any() else np.zeros(2)
+    measured_lengths = lengths[measured_torso & (lengths>1e-6)]
+    scale = float(np.median(measured_lengths)) if len(measured_lengths) else 1.
+    center = np.median(anchor[measured_torso],axis=0) if measured_torso.any() else np.zeros(2)
     return (points-np.where(torso[:,None],anchor,center)[:,None])/scale
 
 
 def clip_payload(clip):
-    times, points, valid = sample_clip(clip)
-    points = display_points(clip,points,valid)
+    times, points, observed = sample_clip(clip)
+    valid = observed.copy()
     interpolated = np.zeros(len(times), dtype=bool)
     held = np.zeros(len(times), dtype=bool)
     if clip.mode == 'imu' and valid.any():
-        # Fill gaps in the screen coordinates, after scaling the observed poses.
         blank = ~valid.any(axis=1)
         for first, last in np.flatnonzero(np.diff(blank, prepend=False, append=False)).reshape(-1, 2):
             if first > 0 and last < len(times):
                 span = times[last] - times[first-1]
                 common = valid[first-1] & valid[last]
-                if span <= MAX_DISPLAY_GAP_S and common.any():
-                    fraction = (times[first:last] - times[first-1]) / span
-                    points[first:last] = points[first-1] + fraction[:, None, None] * (points[last] - points[first-1])
-                    valid[first:last] = common
-                    interpolated[first:last] = True
-                    continue
+                if common.any():
+                    reconstructed = smpl_gap_landmarks(clip, times[first:last])
+                    if reconstructed is None and span <= MAX_LINEAR_DISPLAY_GAP_S:
+                        # Older takes may only have saved joint positions.
+                        fraction = (times[first:last] - times[first-1]) / span
+                        reconstructed = points[first-1] + fraction[:, None, None] * (points[last] - points[first-1])
+                    if reconstructed is not None:
+                        points[first:last] = reconstructed
+                        valid[first:last] = common
+                        interpolated[first:last] = True
+                        continue
             anchor = first-1 if first else last
             points[first:last] = points[anchor]
             valid[first:last] = valid[anchor]
             held[first:last] = True
-    elif clip.mode == 'stereo':
+    points = display_points(clip, points, valid, observed)
+    if clip.mode == 'stereo':
         for joint in range(valid.shape[1]):
             missing = ~valid[:, joint]
             for first, last in np.flatnonzero(np.diff(missing, prepend=False, append=False)).reshape(-1, 2):
@@ -254,15 +312,62 @@ def correction_cue(joint, difference, direction_error, upper_delta, wrist_delta,
     return dict(direction='hold', instruction='자세 유지')
 
 
-def compare(expert: Clip, user: Clip, *, feedback_level='strict'):
+def matching_features(angles, body):
+    # Arm directions distinguish poses with the same elevation and elbow angle.
+    bones = body[:, [1, 2, 4, 5]] - body[:, [0, 1, 3, 4]]
+    directions = np.where(np.linalg.norm(bones, axis=-1, keepdims=True) > 1e-6,
+                          normalized(bones), np.nan)
+    return np.concatenate((angles / 90., directions.reshape(len(body), -1)), axis=1)
+
+
+def match_pose_frames(expert, user):
+    """Map each user grid point to an expert grid point with monotone DTW."""
+    difference = expert[:, None, :] - user[None, :, :]
+    shared = np.isfinite(difference).sum(axis=-1)
+    distance = np.nansum(difference ** 2, axis=-1) / np.maximum(shared, 1)
+    # Missing coordinates give less evidence for moving away from the diagonal.
+    distance += .4 * (1 - shared / expert.shape[1])
+    count = len(user)
+    band = round(.4 * (count - 1))
+    indices = np.arange(count)
+    distance += .02 * ((indices[:, None] - indices[None, :]) / band) ** 2
+
+    total = np.full((count + 1, count + 1), np.inf)
+    total[0, 0] = 0.
+    steps = np.zeros((count, count), dtype=np.uint8)
+    for i in range(count):
+        for j in range(max(0, i - band), min(count, i + band + 1)):
+            previous = (total[i, j], total[i, j + 1] + .01, total[i + 1, j] + .01)
+            step = min(range(3), key=previous.__getitem__)
+            steps[i, j] = step
+            total[i + 1, j + 1] = distance[i, j] + previous[step]
+
+    first = np.empty(count, dtype=int)
+    last = np.full(count, -1, dtype=int)
+    i = j = count - 1
+    while i >= 0 and j >= 0:
+        first[j] = i
+        last[j] = max(last[j], i)
+        step = steps[i, j]
+        i -= step != 2
+        j -= step != 1
+    return (first + last) // 2
+
+
+def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=False):
     tolerance = FEEDBACK_TOLERANCES[feedback_level]
     if expert.mode!=user.mode or expert.signature!=user.signature:
         raise ValueError('같은 입력 모드와 보정 설정으로 기록한 동작끼리 비교할 수 있습니다.')
-    _, ep, ev = sample_clip(expert)
+    et, ep, ev = sample_clip(expert)
     ut, up, uv = sample_clip(user)
     a, b = angles_of(ep,ev), angles_of(up,uv)
     expert_body, expert_torso_length = torso_coordinates(ep, ev)
     user_body, _ = torso_coordinates(up, uv)
+    expert_frames = np.arange(len(ut))
+    if match_timing:
+        expert_frames = match_pose_frames(matching_features(a, expert_body), matching_features(b, user_body))
+        a = a[expert_frames]
+        expert_body = expert_body[expert_frames]
     wrist_delta = expert_body[:, [2, 5]] - user_body[:, [2, 5]]
     wrist_distances = np.linalg.norm(wrist_delta, axis=-1)
     wrist_unit = 'torso'
@@ -287,7 +392,7 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict'):
             cues[frame] = correction_cue(joint, diff[frame], direction_errors[frame, side],
                                          upper_delta[frame, side], wrist_delta[frame, side], tolerance)
         row = dict(landmark=landmark, name=name, used_frames=len(observed), cues=cues)
-        if len(observed) >= MIN_COMPARABLE_SAMPLES:
+        if np.unique(expert_frames[observed]).size >= MIN_COMPARABLE_SAMPLES:
             # P90 avoids selecting an isolated spike. The example is the actual
             # frame nearest this error, so the slider and cue agree.
             magnitude = np.abs(diff[observed])
@@ -296,7 +401,8 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict'):
             frame = int(observed[np.argmin(np.abs(selection-p90))])
             metric_precision = 2 if is_wrist and wrist_unit == 'torso' else 1
             row.update(mean=round(float(magnitude.mean()),metric_precision), example_frame=frame,
-                       p90=round(float(p90),1), user_s=round(float(ut[frame]),2))
+                       p90=round(float(p90),1), user_s=round(float(ut[frame]),2),
+                       expert_s=round(float(et[expert_frames[frame]]),2))
             if is_wrist:
                 row.update(example_difference=round(float(diff[frame]), metric_precision), unit=wrist_unit)
             else:
@@ -305,7 +411,7 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict'):
             row.update(cues[frame])
         if ep.shape[-1] == 3 and joint == 0:
             values = direction_errors[:, side]
-            if np.isfinite(values).sum()>=MIN_COMPARABLE_SAMPLES:
+            if np.unique(expert_frames[np.isfinite(values)]).size >= MIN_COMPARABLE_SAMPLES:
                 row['direction_mean'] = round(float(np.nanmean(values)),1)
         rows.append(row)
-    return dict(rows=rows, sample_count=SAMPLE_COUNT)
+    return dict(rows=rows, sample_count=SAMPLE_COUNT, expert_frames=expert_frames.tolist())

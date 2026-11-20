@@ -71,7 +71,8 @@ h1 { font-size:clamp(27px,4vw,40px); line-height:1.2; letter-spacing:-.06em; }
 .joint strong { font-size:13px; }
 .arm-cue { width:100%; max-width:142px; height:auto; justify-self:center; }
 .joint .cue { color:#17564f; font-size:12px; font-weight:650; }
-.comparison-note { margin-top:10px; }
+.comparison-controls { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin-top:10px; }
+.comparison-controls .comparison-note { margin:0; }
 @media(max-width:520px) {
   .arm-panel-content { grid-template-columns:1fr; }
   .arm-cue { max-width:96px; }
