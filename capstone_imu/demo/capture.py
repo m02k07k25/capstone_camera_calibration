@@ -207,8 +207,9 @@ def camera_clip(session, start, end, mode, settings, status, calibration_path=No
         for reader in readers:
             reader.capture.release()
     valid = np.stack(valid)
-    if not valid[:,[0,1,3,4]].all(1).any():
-        raise ValueError('팔을 충분히 찾지 못했습니다. 상체와 양팔이 화면에 보이는 구간을 선택하세요.')
+    visible_arms = valid[:,[[0,1],[3,4]]].all(axis=2)
+    if not visible_arms.any():
+        raise ValueError('어깨와 팔꿈치가 함께 보이는 팔을 찾지 못했습니다. 상체와 팔이 화면에 들어오는 구간을 선택하세요.')
     return Clip(mode,revision,session.name,np.asarray(times),np.stack(points),valid)
 
 

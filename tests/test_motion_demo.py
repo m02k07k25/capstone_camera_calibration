@@ -108,7 +108,8 @@ class MotionDemoTests(unittest.TestCase):
             for clip in state['clips'].values():
                 self.assertEqual(clip['duration_s'],8.)
                 self.assertEqual(clip['selected_range_s'],[0.,8.])
-            self.assertTrue(all(point is None for point in state['clips']['user']['frames'][61]))
+            self.assertTrue(state['clips']['user']['interpolated_frames'][61])
+            self.assertIsNone(state['result']['rows'][0]['cues'][61])
 
     def test_missing_landmarks_do_not_score_as_a_detected_pose(self):
         reference = self.clip(self.pose)
@@ -371,20 +372,44 @@ class MotionDemoTests(unittest.TestCase):
             self.assertLess(state['clips']['expert']['duration_s'], 4.)
             self.assertEqual(state['clips']['expert']['selected_duration_s'], 8.)
 
-    def test_stereo_display_interpolates_brief_gaps_without_scoring_them(self):
+    def test_camera_modes_bridge_short_gaps_and_exclude_unobserved_joints_from_scores(self):
         times = np.linspace(0., 4., 121)
         points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
-        expert = Clip('stereo', 'same', 'expert', times, points, np.ones(points.shape[:2], dtype=bool))
-        valid = expert.valid.copy()
-        valid[10:14, 2] = False
-        valid[40:60, 2] = False
-        user = replace(expert, valid=valid)
-        output = clip_payload(user)
-        self.assertTrue(output['interpolated_frames'][11])
-        self.assertIsNotNone(output['frames'][11][2])
-        self.assertIsNone(output['frames'][45][2])
-        left_wrist = next(row for row in compare(expert, user)['rows'] if row['landmark'] == 2)
-        self.assertIsNone(left_wrist['cues'][11])
+        points[:,2,0] += times**2
+        for mode, dimensions in (('mono', 2), ('stereo', 3)):
+            with self.subTest(mode=mode):
+                expert = Clip(mode, 'same', 'expert', times, points[..., :dimensions],
+                              np.ones(points.shape[:2], dtype=bool))
+                valid = expert.valid.copy()
+                valid[10:26,2] = False
+                valid[40:70,2] = False
+                valid[:5,5] = False
+                valid[:,8] = False
+                user = replace(expert, valid=valid)
+                output = clip_payload(user)
+                self.assertTrue(output['interpolated_frames'][18])
+                self.assertIsNotNone(output['frames'][18][2])
+                straight = (np.array(output['frames'][9][2]) + output['frames'][26][2]) / 2
+                self.assertGreater(np.linalg.norm(np.array(output['frames'][18][2]) - straight), .02)
+                self.assertTrue(output['held_frames'][43])
+                self.assertEqual(output['frames'][43][2], output['frames'][39][2])
+                self.assertIsNone(output['frames'][56][2])
+                self.assertIsNotNone(output['frames'][0][5])
+                self.assertTrue(all(frame[8] is None for frame in output['frames']))
+                left_wrist = next(row for row in compare(expert, user)['rows'] if row['landmark'] == 2)
+                self.assertIsNone(left_wrist['cues'][18])
+                self.assertIsNone(left_wrist['cues'][43])
+
+    def test_camera_bridge_uses_actual_timestamps_when_pairs_are_missing(self):
+        times = np.r_[np.arange(0.,1.01,.1), np.arange(1.6,3.01,.1)]
+        points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+        valid = np.ones(points.shape[:2], dtype=bool)
+        take = Clip('stereo', 'same', 'sample', times, points, valid)
+        frame = 52
+        output = clip_payload(take)
+        self.assertTrue(output['interpolated_frames'][frame])
+        self.assertTrue(all(output['frames'][frame]))
+        self.assertIsNone(compare(take,take)['rows'][0]['cues'][frame])
 
     def test_feedback_can_ignore_small_differences_without_changing_metrics(self):
         expert, user = self.clip(self.pose), self.clip(self.pose)

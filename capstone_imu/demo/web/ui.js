@@ -153,11 +153,12 @@ function draw() {
         const notice = $(role+'-empty');
         const interpolated = frame && clip.interpolated_frames?.[index];
         const held = frame && clip.held_frames?.[index];
-        notice.hidden = hasPreview || !frame || (!interpolated && !held && frame.some(Boolean));
+        const incomplete = frame && mode !== 'imu' && frame.slice(0,8).some(point => !point);
+        notice.hidden = hasPreview || !frame || (!interpolated && !held && !incomplete && frame.some(Boolean));
         const roleName = role === 'expert' ? '전문가' : '사용자';
         const gapName = mode === 'imu' ? 'IMU 누락' : '관절 누락';
         notice.textContent = roleName+' · '+(interpolated ? gapName+' · 보간 표시'
-            : held ? 'IMU 누락 · 유효 자세 유지' : '이 구간의 자세 데이터 없음');
+            : held ? gapName+' · 유효 자세 유지' : frame && frame.some(Boolean) ? '일부 관절 미검출' : '이 구간의 자세 데이터 없음');
     }
     $('pose-empty').hidden = hasRecording || hasPreview;
 }

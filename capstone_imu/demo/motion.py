@@ -20,7 +20,8 @@ MIN_COMPARABLE_SAMPLES = 25
 MIN_ANGLE_DIFFERENCE_DEG = 3.
 MAX_LINEAR_DISPLAY_GAP_S = 2.
 MAX_SMPL_DISPLAY_GAP_S = 3.
-MAX_STEREO_DISPLAY_GAP_S = .35
+MAX_CAMERA_DISPLAY_GAP_S = .7
+MAX_CAMERA_HOLD_S = .25
 FEEDBACK_TOLERANCES = {
     'strict': (MIN_ANGLE_DIFFERENCE_DEG, 5., .04),
     'balanced': (7., 12., .08),
@@ -236,6 +237,38 @@ def display_points(clip, points, valid, observed):
     return (points-np.where(torso[:,None],anchor,center)[:,None])/scale
 
 
+def fill_camera_gaps(clip, times, points, valid, interpolated, held):
+    """Bridge short dropouts from source observations before centering the display."""
+    from scipy.interpolate import PchipInterpolator
+
+    offsets = clip.times - clip.times[0]
+    for joint in range(valid.shape[1]):
+        missing = ~valid[:, joint]
+        if not missing.any():
+            continue
+        source = clip.points[:, joint]
+        known = clip.valid[:, joint] & np.isfinite(source).all(axis=1)
+        if not known.any():
+            continue
+        source_times, source_points = offsets[known], source[known]
+        after = np.searchsorted(source_times, times, side='right')
+        left = np.maximum(after - 1, 0)
+        right = np.minimum(after, len(source_times) - 1)
+        span = source_times[right] - source_times[left]
+        bridge = missing & (left < right) & (span <= MAX_CAMERA_DISPLAY_GAP_S)
+        if bridge.any():
+            curve = PchipInterpolator(source_times, source_points, axis=0, extrapolate=False)
+            points[bridge, joint] = curve(times[bridge])
+            valid[bridge, joint] = True
+            interpolated[bridge] = True
+
+        # Hold very briefly when there is no close pair of observations.
+        hold = missing & ~bridge & (np.abs(times - source_times[left]) <= MAX_CAMERA_HOLD_S)
+        points[hold, joint] = source_points[left[hold]]
+        valid[hold, joint] = True
+        held[hold] = True
+
+
 def clip_payload(clip):
     times, points, observed = sample_clip(clip)
     valid = observed.copy()
@@ -262,21 +295,9 @@ def clip_payload(clip):
             points[first:last] = points[anchor]
             valid[first:last] = valid[anchor]
             held[first:last] = True
+    elif clip.mode in ('mono', 'stereo'):
+        fill_camera_gaps(clip, times, points, valid, interpolated, held)
     points = display_points(clip, points, valid, observed)
-    if clip.mode == 'stereo':
-        for joint in range(valid.shape[1]):
-            missing = ~valid[:, joint]
-            for first, last in np.flatnonzero(np.diff(missing, prepend=False, append=False)).reshape(-1, 2):
-                if first == 0 or last == len(times):
-                    continue
-                span = times[last] - times[first-1]
-                if span > MAX_STEREO_DISPLAY_GAP_S:
-                    continue
-                fraction = (times[first:last] - times[first-1]) / span
-                before, after = points[first-1, joint], points[last, joint]
-                points[first:last, joint] = before + fraction[:, None] * (after - before)
-                valid[first:last, joint] = True
-                interpolated[first:last] = True
     frames = [[point.round(4).tolist() if good else None for point,good in zip(frame,mask)]
               for frame,mask in zip(points,valid)]
     return dict(label=clip.label, saved_name=clip.saved_name, duration_s=round(float(times[-1]),2),
