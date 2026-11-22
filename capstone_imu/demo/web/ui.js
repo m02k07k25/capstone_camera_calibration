@@ -1,10 +1,7 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const roles = ['expert', 'user'];
-const jointLabels = ['어깨', '팔꿈치', '손목'];
 const edges = [[0,1],[1,2],[3,4],[4,5],[0,3],[0,6],[3,7],[6,7],[8,0],[8,3]];
-const emptyPose = [[-.47,-1], [-.57,-.55], [-.62,-.14], [.47,-1], [.57,-.55],
-    [.62,-.14], [-.29,0], [.29,0], [0,-1.38]];
 const modes = {
     imu: ['IMU 8개 · 카메라 없이 기록', '3D 자세 추정'],
     mono: ['카메라 1대 · 같은 위치와 방향에서 촬영', '화면상의 2D 각도'],
@@ -13,12 +10,13 @@ const modes = {
 const modeNames = {imu:'IMU', mono:'카메라 1대', stereo:'카메라 2대'};
 let mode = 'imu', view = 'imu', state = {clips:{}}, activeJoint = null;
 let busy = false, revision = -1, importRole = null, playbackFrame = null, beginTime;
-let jobMode = null, collectionStopping = false, archiveRole = 'expert';
+let jobMode = null, collectionStopping = false;
 let collectionState = null;
 let sessionFolders = new Map();
-let feedbackArms = [];
+let importEntries = [];
 let playbackRate = Number($('playback-rate').value);
 let matchedPlayback = false;
+let poseBounds = {side:1.35, top:-1.7, bottom:.3};
 let savedLists = [], listSessions = new Map();
 let listDraft = {id:'', entries:[], dirty:false};
 let listSaving = false;
@@ -40,19 +38,25 @@ function setStatus(message, error = false, canCancel = false) {
     $('cancel').disabled = false;
 }
 
+function canMatchPlayback() {
+    return state.result?.rows.some(row => row.mean !== undefined);
+}
+
 function buttons() {
     document.querySelectorAll('[data-mode]').forEach((button) => {
         button.disabled = busy && !(jobMode === 'collect' && button.dataset.mode === 'collect');
         button.setAttribute('aria-pressed',String(button.dataset.mode === view));
     });
     document.querySelectorAll('.record').forEach((button) => {
-        const role = button.dataset.live || button.dataset.import || button.dataset.archive;
+        const role = button.dataset.live || button.dataset.import;
         button.disabled = busy || (role === 'user' && !state.clips.expert);
     });
     const collecting = jobMode === 'collect' && view === 'collect';
     const checking = collecting && ['checking','ready'].includes(collectionState?.phase);
     $('play').disabled = $('scrub').disabled = $('playback-rate').disabled = (busy && !collecting) || !state.clips.expert;
-    $('match-playback').disabled = busy || !state.result;
+    $('comparison-controls').hidden = view === 'collect' || !canMatchPlayback();
+    $('match-playback').disabled = busy;
+    $('feedback-panel').hidden = view === 'collect' || busy;
     $('collect-connect').disabled = busy;
     $('collect-start').disabled = !busy || !checking || collectionState.phase !== 'ready' || collectionStopping;
     $('collect-duration').disabled = busy && !checking;
@@ -77,11 +81,56 @@ function playbackIndex(role, position) {
     return Math.min(120,Math.round(position * timelineDuration() / clip.duration_s));
 }
 
-function draw(role) {
-    const canvas = $(role+'-canvas');
-    const rect = canvas.getBoundingClientRect();
+function updatePoseBounds() {
+    const bounds = {side:1.35, top:-1.7, bottom:.3};
+    for (const role of view === 'collect' ? ['expert'] : roles) {
+        for (const frame of state.clips[role]?.frames || []) {
+            for (const point of frame) {
+                if (!point) continue;
+                bounds.side = Math.max(bounds.side,Math.abs(point[0]));
+                bounds.top = Math.min(bounds.top,point[1]);
+                bounds.bottom = Math.max(bounds.bottom,point[1]);
+            }
+        }
+    }
+    poseBounds = bounds;
+}
+
+function drawPose(ctx, frame, role, centerX, centerY, scale) {
+    const points = frame.map(point => point && [centerX+point[0]*scale, centerY+point[1]*scale]);
+    const isExpert = role === 'expert';
+    const color = isExpert ? '#138447' : '#285abd';
+    ctx.lineWidth = isExpert ? 7 : 3.5;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = color;
+    for (const [a,b] of edges) {
+        if (!points[a] || !points[b]) continue;
+        ctx.beginPath();
+        ctx.moveTo(...points[a]);
+        ctx.lineTo(...points[b]);
+        ctx.stroke();
+    }
+    points.forEach((point,index) => {
+        if (!point) return;
+        const radius = (index === 8 ? 6 : 3) + (isExpert ? 2 : 0);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(...point,radius,0,2*Math.PI);
+        ctx.fill();
+        if (index === activeJoint) {
+            ctx.strokeStyle = '#d15c37';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(...point,radius+5,0,2*Math.PI);
+            ctx.stroke();
+        }
+    });
+}
+
+function draw() {
+    const canvas = $('pose-canvas');
+    const {width,height} = canvas.getBoundingClientRect();
     const dpi = window.devicePixelRatio || 1;
-    const width = rect.width, height = rect.height;
     if (canvas.width !== Math.round(width*dpi) || canvas.height !== Math.round(height*dpi)) {
         canvas.width = Math.round(width*dpi);
         canvas.height = Math.round(height*dpi);
@@ -89,38 +138,28 @@ function draw(role) {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpi,0,0,dpi,0,0);
     ctx.clearRect(0,0,width,height);
-    const clip = state.clips[role], index = playbackIndex(role,Number($('scrub').value));
-    const frame = clip ? clip.frames[index] : emptyPose;
-    const scale = Math.min(height*.37,width*.21);
-    const p = frame.map(point => point && [width*.5+point[0]*scale,height*.69+point[1]*scale]);
-    const color = clip ? (role==='expert' ? '#168579' : '#4668ba') : '#bfccd9';
-    const highlighted = activeJoint;
-    ctx.lineWidth = clip ? 4 : 3;
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = color;
-    for (const [a,b] of edges) {
-        if (!p[a] || !p[b]) continue;
-        ctx.beginPath(); ctx.moveTo(...p[a]); ctx.lineTo(...p[b]); ctx.stroke();
+    const position = Number($('scrub').value);
+    const scale = Math.min(height*.84/(poseBounds.bottom-poseBounds.top),width*.84/(2*poseBounds.side));
+    const centerY = (height-scale*(poseBounds.top+poseBounds.bottom))/2;
+    const hasPreview = roles.some(role => !$(role+'-preview').hidden);
+    let hasRecording = false;
+    for (const role of roles) {
+        const clip = state.clips[role];
+        const visible = role === 'expert' || view !== 'collect';
+        const index = playbackIndex(role,position);
+        const frame = visible && clip?.frames[index];
+        if (frame) drawPose(ctx,frame,role,width*.5,centerY,scale);
+        hasRecording ||= Boolean(frame);
+        const notice = $(role+'-empty');
+        const interpolated = frame && clip.interpolated_frames?.[index];
+        const held = frame && clip.held_frames?.[index];
+        notice.hidden = hasPreview || !frame || (!interpolated && !held && frame.some(Boolean));
+        const roleName = role === 'expert' ? '전문가' : '사용자';
+        const gapName = mode === 'imu' ? 'IMU 누락' : '관절 누락';
+        notice.textContent = roleName+' · '+(interpolated ? gapName+' · 보간 표시'
+            : held ? 'IMU 누락 · 유효 자세 유지' : '이 구간의 자세 데이터 없음');
     }
-    p.forEach((point,i) => {
-        if (!point) return;
-        ctx.beginPath(); ctx.arc(...point,i===highlighted ? 7 : (i===8 ? 7 : 4),0,2*Math.PI);
-        ctx.fillStyle = i===highlighted ? '#d15c37' : color; ctx.fill();
-        if (i===highlighted) {
-            ctx.beginPath(); ctx.arc(...point,10,0,2*Math.PI); ctx.lineWidth=1.5;
-            ctx.strokeStyle='#d15c37'; ctx.stroke();
-        }
-    });
-    const placeholder = $(role+'-empty');
-    const interpolated = Boolean(clip?.interpolated_frames?.[index]);
-    const held = Boolean(clip?.held_frames?.[index]);
-    const gap = interpolated || held;
-    placeholder.classList.toggle('gap-note', gap);
-    placeholder.hidden = !$(role+'-preview').hidden || Boolean(clip && frame.some(Boolean) && !gap);
-    placeholder.textContent = interpolated ? (mode === 'imu' ? 'IMU 누락 · 보간 표시' : '관절 누락 · 보간 표시')
-        : held ? 'IMU 누락 · 유효 자세 유지' :
-        clip ? '이 구간의 자세를 측정하지 못했습니다.' :
-        (role==='expert' ? '전문가 동작을 기록하세요.' : '전문가 동작을 따라 기록하세요.');
+    $('pose-empty').hidden = hasRecording || hasPreview;
 }
 
 function seek(value) {
@@ -128,21 +167,24 @@ function seek(value) {
     const elapsed = (value/120*timelineDuration()).toFixed(1)+'초';
     $('progress').textContent = elapsed;
     $('scrub').setAttribute('aria-valuetext',elapsed);
-    roles.forEach(draw);
-    renderArmFeedback(value);
+    draw();
     const expertTime = matchedPlayback &&
         (playbackIndex('expert',value) / 120 * state.clips.expert.duration_s).toFixed(1)+'초';
     $('comparison-note').textContent = matchedPlayback ? '전문가 '+expertTime+' · 사용자 '+elapsed
-        : '관절을 누르면 차이가 컸던 두 자세를 볼 수 있습니다.';
+        : '각 기록의 원래 시간에 맞춰 재생합니다.';
 }
 
-function setMatchedPlayback(enabled, userFrame = playbackIndex('user',Number($('scrub').value))) {
-    if (!state.result) return;
-    stopPlayback();
+function setPlaybackMode(enabled) {
     matchedPlayback = enabled;
     const button = $('match-playback');
     button.setAttribute('aria-pressed',String(enabled));
-    button.textContent = enabled ? '원본 재생 보기' : '자세 맞춰 보기';
+    button.textContent = enabled ? '원본 속도로 보기' : '동작 속도 맞추기';
+}
+
+function setMatchedPlayback(enabled, userFrame = playbackIndex('user',Number($('scrub').value))) {
+    if (!canMatchPlayback()) return;
+    stopPlayback();
+    setPlaybackMode(enabled);
     const position = enabled ? userFrame : Math.round(userFrame * state.clips.user.duration_s / timelineDuration());
     seek(position);
 }
@@ -154,117 +196,35 @@ function node(tag, content, className) {
     return child;
 }
 
-function drawArmCue(panel, cues) {
-    const {canvas, side} = panel;
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(2,0,0,2,0,0);
-    ctx.clearRect(0,0,canvas.width/2,canvas.height/2);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    const joints = [[52,17],[52+side*9,50],[52+side*13,86]];
-    ctx.strokeStyle = '#74869e';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(...joints[0]);
-    joints.slice(1).forEach(point => ctx.lineTo(...point));
-    ctx.stroke();
-    joints.forEach(([x,y], index) => {
-        const selected = panel.joints[index].row.landmark === activeJoint;
-        const cue = cues[index];
-        ctx.fillStyle = selected ? '#d15c37' : cue ? '#05776a' : '#a6b3c2';
-        ctx.beginPath();
-        ctx.arc(x,y,selected ? 6 : 4,0,2*Math.PI);
-        ctx.fill();
-        if (cue && cue.direction !== 'hold') drawCorrection(ctx, x, y, side, cue.direction);
-    });
-}
-
-function drawCorrection(ctx, x, y, side, direction) {
-    const elbow = direction==='bend' || direction==='extend';
-    let tail, head, control;
-    if (elbow) {
-        tail = [x+side*13,y+17];
-        head = [x+side*27,y-9];
-        control = [x+side*31,y+17];
-        if (direction==='extend') [tail,head] = [head,tail];
-    } else {
-        const vectors = {left:[-1,0],right:[1,0],up:[0,-1],down:[0,1],
-            forward:[side*.7,-.7],back:[-side*.7,.7]};
-        const [dx,dy] = vectors[direction];
-        const centerX = x+side*19;
-        tail = [centerX-dx*10,y-dy*10];
-        head = [centerX+dx*10,y+dy*10];
-        control = tail;
-    }
-    ctx.strokeStyle = '#05776a';
-    ctx.lineWidth = 2.7;
-    ctx.beginPath();
-    ctx.moveTo(...tail);
-    ctx.quadraticCurveTo(...control,...head);
-    ctx.stroke();
-    const angle = Math.atan2(head[1]-control[1],head[0]-control[0]);
-    ctx.beginPath();
-    ctx.moveTo(head[0]-7*Math.cos(angle-.48),head[1]-7*Math.sin(angle-.48));
-    ctx.lineTo(...head);
-    ctx.lineTo(head[0]-7*Math.cos(angle+.48),head[1]-7*Math.sin(angle+.48));
-    ctx.stroke();
-}
-
-function renderArmFeedback(frame) {
-    for (const panel of feedbackArms) {
-        const cues = panel.joints.map(({row}) => matchedPlayback ? row.cues[frame] : row.instruction ? row : null);
-        const key = cues.map(cue => cue ? cue.direction+':'+cue.instruction : '').join('|')+'/'+activeJoint+'/'+matchedPlayback;
-        if (panel.lastCue === key) continue;
-        panel.lastCue = key;
-        drawArmCue(panel, cues);
-        panel.joints.forEach(({row, button, instruction}, index) => {
-            const text = cues[index]?.instruction || (matchedPlayback ? '이 장면의 자세 데이터 없음' : '비교할 자세 데이터 부족');
-            if (instruction.textContent !== text) instruction.textContent = text;
-            button.setAttribute('aria-pressed',String(row.landmark===activeJoint));
-        });
-    }
+function reviewTime(seconds) {
+    const tenths = Math.round(seconds*10);
+    const minutes = Math.floor(tenths/600);
+    return minutes+':'+(tenths%600/10).toFixed(1).padStart(4,'0');
 }
 
 function feedback() {
     const container = $('feedback');
-    container.replaceChildren();
-    feedbackArms = [];
     const result = state.result;
-    $('feedback-empty').hidden = Boolean(result);
-    $('feedback-empty').textContent = state.warning || '두 동작을 기록하면 관절별 차이를 볼 수 있습니다.';
-    $('comparison-controls').hidden = !result;
-    if (!result) return;
-    for (const [arm, side] of [['왼팔',-1],['오른팔',1]]) {
-        const panel = node('section','','arm-panel');
-        panel.append(node('h3',arm));
-        const content = node('div','','arm-panel-content');
-        const canvas = node('canvas','','arm-cue');
-        canvas.width = 208;
-        canvas.height = 208;
-        canvas.setAttribute('aria-hidden','true');
-        const list = node('div','','arm-joints');
-        const rows = result.rows.filter(row => (row.landmark < 3) === (side < 0));
-        const joints = rows.map(row => {
-            const button = node('button','','joint');
-            button.type = 'button';
-            button.setAttribute('aria-label',row.name);
-            button.title = '비교에 사용한 지점 '+row.used_frames+'/'+result.sample_count;
-            const instruction = node('span','','cue');
-            button.append(node('strong',jointLabels[row.landmark % 3]),instruction);
-            button.disabled = row.example_frame === undefined;
-            button.addEventListener('click', () => {
-                activeJoint = row.landmark;
-                setMatchedPlayback(true,row.example_frame);
-            });
-            list.append(button);
-            return {row, button, instruction};
+    const entries = result?.review || [];
+    const hasComparison = canMatchPlayback();
+    $('feedback-empty').hidden = Boolean(entries.length);
+    $('feedback-empty').textContent = state.warning || (hasComparison ? '기준을 넘는 자세 차이가 이어진 구간이 없습니다.'
+        : result ? '리뷰를 만들 수 있는 자세 데이터가 부족합니다.' : '사용자 동작 분석이 끝나면 리뷰를 표시합니다.');
+    $('review-note').hidden = !entries.length;
+    container.replaceChildren(...entries.map(entry => {
+        const item = node('li','');
+        const button = node('button','','review-item');
+        button.type = 'button';
+        button.append(node('span',reviewTime(entry.start_s)+'–'+reviewTime(entry.end_s),'review-time'),
+            node('strong',entry.name),node('span',entry.instruction));
+        button.addEventListener('click', () => {
+            if (busy) return;
+            activeJoint = entry.landmark;
+            setMatchedPlayback(true,entry.frame);
         });
-        content.append(canvas,list);
-        panel.append(content);
-        container.append(panel);
-        feedbackArms.push({canvas,side,joints});
-    }
-    renderArmFeedback(Number($('scrub').value));
+        item.append(button);
+        return item;
+    }));
 }
 
 function stopPlayback() {
@@ -274,16 +234,16 @@ function stopPlayback() {
     $('play').setAttribute('aria-label','동작 재생');
 }
 
-function updateSessionOptions(prefix = '') {
-    const folder = sessionFolders.get($(prefix+'session-folder').value);
-    const session = $(prefix+'session');
+function updateListSessionOptions() {
+    const folder = sessionFolders.get($('list-session-folder').value);
+    const session = $('list-session');
     session.replaceChildren(...(folder?.entries || []).map(entry => new Option(entry.name, entry.id)));
     if (!folder) session.add(new Option('사용 가능한 세션 없음', ''));
-    session.disabled = $(prefix ? 'list-add' : 'import-submit').disabled = !folder;
+    session.disabled = $('list-add').disabled = !folder;
 }
 
-function showSessionFolders(entries, prefix = '') {
-    const folders = $(prefix+'session-folder');
+function showListSessionFolders(entries) {
+    const folders = $('list-session-folder');
     const previous = folders.value;
     sessionFolders = new Map();
     for (const entry of entries) {
@@ -298,7 +258,7 @@ function showSessionFolders(entries, prefix = '') {
     if (sessionFolders.has(previous)) folders.value = previous;
     if (!entries.length) folders.add(new Option('사용 가능한 폴더 없음', ''));
     folders.disabled = !entries.length;
-    updateSessionOptions(prefix);
+    updateListSessionOptions();
 }
 
 function playbackDurationMs() {
@@ -327,9 +287,8 @@ async function refresh(autoplay = true) {
     const updated = await api('/api/state?mode='+requested);
     if (requested!==mode) return;
     state = updated;
-    matchedPlayback = false;
-    $('match-playback').textContent = '자세 맞춰 보기';
-    $('match-playback').setAttribute('aria-pressed','false');
+    updatePoseBounds();
+    setPlaybackMode(view !== 'collect' && Boolean(canMatchPlayback()));
     roles.forEach(role => {
         const clip = state.clips[role];
         const info = $(role+'-info');
@@ -373,12 +332,19 @@ function renderCollection(collection) {
 
 function showView() {
     const collecting = view === 'collect';
+    if (collecting && matchedPlayback) {
+        const wasPlaying = playbackFrame !== null;
+        setMatchedPlayback(false);
+        if (wasPlaying) startPlayback();
+    }
     $('page-title').textContent = collecting ? '데이터 수집' : '동작 비교';
     $('page-intro').hidden = collecting;
     $('mode-note').textContent = collecting ? '카메라 2대 · IMU 8개 동시 수집' : modes[view][0];
     $('mode-measure').textContent = collecting ? '' : modes[view][1];
     $('user-take').hidden = $('feedback-panel').hidden = $('record-expert-button').hidden = collecting;
     $('collect-take').hidden = !collecting;
+    updatePoseBounds();
+    draw();
 }
 
 function updateListButtons() {
@@ -463,14 +429,12 @@ async function poll() {
         roles.forEach(role => {
             const image = $(role+'-preview');
             const newImage = busy && job.mode===mode && job.role===role && job.preview;
-            if (newImage) {
-                image.src = 'data:image/jpeg;base64,'+job.preview;
-                image.hidden = false;
-                $(role+'-empty').hidden = true;
-            } else if (!image.hidden) {
-                image.hidden = true;
-                image.removeAttribute('src');
-                draw(role);
+            const visible = Boolean(newImage);
+            if (visible) image.src = 'data:image/jpeg;base64,'+job.preview;
+            if (visible === image.hidden) {
+                image.hidden = !visible;
+                if (!visible) image.removeAttribute('src');
+                draw();
             }
         });
         if (busy && job.mode === 'collect') {
@@ -506,6 +470,9 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
     stopPlayback();
     mode = view;
     state = {clips:{}};
+    matchedPlayback = false;
+    updatePoseBounds();
+    draw();
     buttons();
     try { await refresh(); } catch (err) { setStatus(err.message,true); }
 }));
@@ -523,24 +490,91 @@ $('record-expert-form').addEventListener('submit', event => {
     $('record-expert').close();
     launch({mode,role:'expert',source:'live',save_name:$('expert-name').value.trim()});
 });
+function importFolderKey() {
+    return 'motion-demo:session-folder:'+mode+':'+importRole;
+}
+
+function sessionGroup(session) {
+    const [root, motion] = session.folder.split('/');
+    if (session.source === 'collected' && root === 'train_data' && motion) {
+        return {key:'collected:train_data/'+motion, label:motion.replaceAll('_',' ')};
+    }
+    return {key:session.source+':'+session.folder, label:session.folder_label};
+}
+
+function updateImportEntry() {
+    const entry = importEntries.find(item => item.value === $('session').value);
+    const raw = entry?.kind === 'session';
+    const savingExpert = raw && importRole === 'expert';
+    $('import-session-fields').hidden = $('import-session-fields').disabled = !raw;
+    $('import-expert-name-label').hidden = $('import-expert-name').disabled = !savingExpert;
+    $('import-submit').disabled = !entry;
+}
+
+function updateImportOptions() {
+    const folder = $('session-folder').value;
+    const entries = importEntries.filter(entry => !folder || entry.group.key === folder);
+    const options = entries.map(entry => new Option(entry.label,entry.value));
+    $('session').replaceChildren(...(options.length ? options : [new Option('불러올 기록 없음','')]));
+    $('session').disabled = !options.length;
+    updateImportEntry();
+}
+
 document.querySelectorAll('[data-import]').forEach(button => button.addEventListener('click', async () => {
-    importRole = button.dataset.import;
+    const role = button.dataset.import, requested = view, inputMode = mode;
+    const inputs = requested === 'collect' ? Object.keys(modes) : [inputMode];
     try {
-        const sessions = await api('/api/sessions?mode='+mode);
-        showSessionFolders(sessions);
+        const [sessions, archive] = await Promise.allSettled([
+            api('/api/sessions?mode='+inputMode),
+            Promise.all(inputs.map(async input => {
+                const records = await api('/api/'+(role === 'expert' ? 'experts' : 'users')+'?mode='+input);
+                return records.map(record => ({...record,input}));
+            }))
+        ]);
+        if (requested !== view || inputMode !== mode || busy || $('import').open) return;
+        if (sessions.status === 'rejected' && archive.status === 'rejected') throw sessions.reason;
+
+        importRole = role;
+        $('import-title').textContent = (role === 'expert' ? '전문가' : '사용자')+' 불러오기';
+        const raw = sessions.value || [];
+        const records = (archive.value || []).flat().sort((a,b) => b.saved_at-a.saved_at);
+        const byName = new Map();
+        for (const session of raw) byName.set(session.name,byName.has(session.name) ? null : session);
+        const savedLabels = new Set(records.filter(record => record.input === inputMode).map(record => record.label));
+        importEntries = records.map(record => {
+            const original = record.input === inputMode && byName.get(record.label);
+            const group = original ? sessionGroup(original) : {key:'archive',label:'보관함'};
+            const prefix = inputs.length > 1 ? modeNames[record.input]+' · ' : '';
+            const time = new Date(record.saved_at*1000).toLocaleString();
+            return {kind:'archive',value:'archive:'+record.input+':'+record.id,group,
+                label:prefix+record.name+' · '+time,input:record.input,id:record.id};
+        });
+        for (const session of raw) {
+            const label = !byName.get(session.name) ? session.name+' · '+session.folder_label
+                : session.name+(savedLabels.has(session.name) ? ' · 구간 선택' : '');
+            importEntries.push({kind:'session',value:'session:'+session.id,group:sessionGroup(session),
+                label,input:inputMode,id:session.id});
+        }
+        const groups = new Map(importEntries.map(entry => [entry.group.key,entry.group.label]));
+        const sorted = [...groups].sort((a,b) => a[1].localeCompare(b[1],'ko',{numeric:true}));
+        const folders = $('session-folder');
+        folders.replaceChildren(new Option('전체 기록',''),...sorted.map(([key,label]) => new Option(label,key)));
+        const remembered = localStorage.getItem(importFolderKey());
+        folders.value = groups.has(remembered) ? remembered : '';
         $('start').value = $('start').defaultValue;
         $('end').value = $('end').defaultValue;
-        const savingExpert = importRole === 'expert';
-        $('import-expert-name-label').hidden = !savingExpert;
-        $('import-expert-name').disabled = !savingExpert;
         $('import-expert-name').value = '';
-        $('import-submit').textContent = savingExpert ? '전문가 기록으로 저장' : '가져오기';
+        updateImportOptions();
         $('import').showModal();
     } catch (err) { setStatus(err.message,true); }
 }));
 $('close-import').addEventListener('click', () => $('import').close());
-$('session-folder').addEventListener('change', () => updateSessionOptions());
-$('list-session-folder').addEventListener('change', () => updateSessionOptions('list-'));
+$('session-folder').addEventListener('change', () => {
+    localStorage.setItem(importFolderKey(),$('session-folder').value);
+    updateImportOptions();
+});
+$('session').addEventListener('change', updateImportEntry);
+$('list-session-folder').addEventListener('change', updateListSessionOptions);
 $('open-lists').addEventListener('click', async () => {
     const requested = mode;
     try {
@@ -548,7 +582,7 @@ $('open-lists').addEventListener('click', async () => {
         if (requested !== mode || $('lists').open) return;
         savedLists = lists;
         listSessions = new Map(sessions.map(session => [session.id,session]));
-        showSessionFolders(sessions,'list-');
+        showListSessionFolders(sessions);
         $('list-start').value = $('list-start').defaultValue;
         $('list-end').value = $('list-end').defaultValue;
         showSavedLists(state.active_list?.id || '');
@@ -605,55 +639,29 @@ for (const [button, offset] of [['list-previous',-1],['list-next',1]]) {
         if (active) loadListItem(active.id,active.index+offset);
     });
 }
-document.querySelectorAll('[data-archive]').forEach(button => button.addEventListener('click', async () => {
-    const requested = view, role = button.dataset.archive;
-    try {
-        const inputs = view === 'collect' ? Object.keys(modes) : [mode];
-        const archive = await Promise.all(inputs.map(async input => {
-            const recordings = await api('/api/'+(role === 'expert' ? 'experts' : 'users')+'?mode='+input);
-            return recordings.map(recording => ({...recording,input}));
-        }));
-        if (requested !== view || $('saved-experts').open) return;
-        archiveRole = role;
-        const title = role === 'expert' ? '전문가' : '사용자';
-        $('saved-experts-title').textContent = title+' 불러오기';
-        $('archive-label').textContent = '저장된 '+title+' 기록';
-        const recordings = archive.flat().sort((a,b) => b.saved_at-a.saved_at);
-        const library = $('expert-library');
-        library.replaceChildren(...recordings.map(recording => {
-            const label = (inputs.length>1 ? modeNames[recording.input]+' · ' : '') + recording.name;
-            const time = new Date(recording.saved_at*1000).toLocaleString();
-            return new Option(label+' · '+time,recording.input+':'+recording.id);
-        }));
-        if (!recordings.length) library.add(new Option('저장된 '+title+' 기록 없음',''));
-        library.disabled = $('load-expert').disabled = !recordings.length;
-        $('saved-experts').showModal();
-    } catch (err) { setStatus(err.message,true); }
-}));
-$('close-experts').addEventListener('click', () => $('saved-experts').close());
-$('saved-experts-form').addEventListener('submit', async event => {
+$('import-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const [input, recording_id] = $('expert-library').value.split(':');
-    if (!recording_id) return;
-    $('saved-experts').close();
+    const entry = importEntries.find(item => item.value === $('session').value);
+    if (!entry) return;
+    $('import').close();
+    localStorage.setItem(importFolderKey(),$('session-folder').value);
+    if (entry.kind === 'session') {
+        const body = {mode,role:importRole,source:'session',name:entry.id,
+            start:Number($('start').value),end:Number($('end').value)};
+        if (importRole === 'expert') body.save_name = $('import-expert-name').value.trim();
+        await launch(body);
+        return;
+    }
     const previous = mode;
-    mode = input;
+    mode = entry.input;
     jobMode = mode;
     busy = true; buttons(); stopPlayback();
     try {
-        await api('/api/select-'+archiveRole, { mode, recording_id });
+        await api('/api/select-'+importRole, {mode,recording_id:entry.id});
     } catch (err) {
         mode = previous;
         busy = false; buttons(); setStatus(err.message,true);
     }
-});
-$('import-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    $('import').close();
-    const body = {mode,role:importRole,source:'session',name:$('session').value,
-        start:Number($('start').value),end:Number($('end').value)};
-    if (importRole === 'expert') body.save_name = $('import-expert-name').value.trim();
-    launch(body);
 });
 $('settings').addEventListener('click', event => {
     if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
@@ -714,6 +722,6 @@ $('playback-rate').addEventListener('change', event => {
     }
     playbackRate = rate;
 });
-const observer = new ResizeObserver(() => roles.forEach(draw));
-roles.forEach(role => observer.observe($(role+'-canvas')));
+const observer = new ResizeObserver(draw);
+observer.observe($('pose-canvas'));
 poll();

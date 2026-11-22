@@ -9,7 +9,8 @@ from unittest.mock import patch
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from capstone_imu.demo.motion import Clip, align_motion_start, clip_payload, compare, smpl_landmarks
+from capstone_imu.demo.motion import (Clip, FEEDBACK_TOLERANCES, align_motion_start, clip_payload, compare,
+                                      correction_cue, smpl_landmarks)
 from capstone_imu.demo.app import Demo
 from capstone_imu.real.imu_preprocess import mahony
 from capstone_imu.real.session import GRAVITY, index_session_folders
@@ -246,6 +247,35 @@ class MotionDemoTests(unittest.TestCase):
         self.assertEqual(row['cues'][0]['direction'], 'hold')
         self.assertEqual(row['cues'][-1]['direction'], 'right')
         self.assertEqual(row['cues'][row['example_frame']]['direction'], row['direction'])
+
+    def test_session_review_orders_sustained_valid_corrections_by_user_time(self):
+        times = np.linspace(0., 4., 121)
+        points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+        valid = np.ones(points.shape[:2], dtype=bool)
+        expert = Clip('imu', 'same', 'reference', times, points, valid)
+        user = replace(expert, points=points.copy(), valid=valid.copy())
+        user.points[15:45,2,0] += .25
+        user.points[80:110,5,0] -= .25
+        user.points[61:64,2,0] += .9
+        user.valid[32:42,2] = False
+
+        result = compare(expert, user)
+        json.dumps(result, allow_nan=False)
+        wrists = [entry for entry in result['review'] if entry['landmark'] in (2,5)]
+        self.assertEqual([entry['landmark'] for entry in wrists], [2,5])
+        self.assertEqual(wrists[0]['start_s'], .5)
+        self.assertLess(wrists[0]['end_s'], float(times[32]))
+        self.assertEqual(wrists[1]['start_s'], 2.67)
+        for entry in wrists:
+            self.assertTrue(user.valid[entry['frame'],entry['landmark']])
+
+    def test_angular_feedback_uses_at_least_three_degrees(self):
+        tolerance = FEEDBACK_TOLERANCES['strict']
+        zero = np.zeros(3)
+        self.assertEqual(correction_cue(0,-2.9,0.,zero,zero,tolerance)['direction'], 'hold')
+        self.assertEqual(correction_cue(0,-3.,0.,zero,zero,tolerance)['direction'], 'up')
+        self.assertEqual(correction_cue(1,2.9,0.,zero,zero,tolerance)['direction'], 'hold')
+        self.assertEqual(correction_cue(1,3.,0.,zero,zero,tolerance)['direction'], 'extend')
 
     def test_wrist_position_is_relative_to_torso_in_both_camera_modes(self):
         theta = np.radians(35)

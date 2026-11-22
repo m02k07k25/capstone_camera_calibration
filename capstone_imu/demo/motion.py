@@ -17,11 +17,12 @@ FEEDBACK = ((0, "왼쪽 어깨"), (3, "오른쪽 어깨"), (1, "왼쪽 팔꿈치
             (4, "오른쪽 팔꿈치"), (2, "왼쪽 손목"), (5, "오른쪽 손목"))
 SAMPLE_COUNT = 121
 MIN_COMPARABLE_SAMPLES = 25
+MIN_ANGLE_DIFFERENCE_DEG = 3.
 MAX_LINEAR_DISPLAY_GAP_S = 2.
 MAX_SMPL_DISPLAY_GAP_S = 3.
 MAX_STEREO_DISPLAY_GAP_S = .35
 FEEDBACK_TOLERANCES = {
-    'strict': (2., 5., .04),
+    'strict': (MIN_ANGLE_DIFFERENCE_DEG, 5., .04),
     'balanced': (7., 12., .08),
     'relaxed': (10., 15., .12),
 }
@@ -354,6 +355,23 @@ def match_pose_frames(expert, user):
     return (first + last) // 2
 
 
+def review_interval(times, cues, errors):
+    directions = np.array([cue['direction'] if cue else '' for cue in cues])
+    edges = np.flatnonzero(np.r_[True, directions[1:] != directions[:-1], True])
+    strongest = None
+    for first, last in zip(edges[:-1], edges[1:]):
+        if directions[first] in ('', 'hold') or times[last-1] - times[first] < .25:
+            continue
+        local = errors[first:last]
+        percentile = np.percentile(local, 90)
+        if strongest is None or percentile > strongest[0]:
+            frame = int(first + np.argmin(np.abs(local - percentile)))
+            strongest = percentile, dict(start_s=round(float(times[first]),2),
+                                         end_s=round(float(times[last-1]),2),
+                                         frame=frame, instruction=cues[frame]['instruction'])
+    return strongest[1] if strongest is not None else None
+
+
 def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=False):
     tolerance = FEEDBACK_TOLERANCES[feedback_level]
     if expert.mode!=user.mode or expert.signature!=user.signature:
@@ -380,7 +398,7 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=F
     upper_delta = normalized(first) - normalized(second)
     observed = (np.linalg.norm(first, axis=-1) > 1e-6) & (np.linalg.norm(second, axis=-1) > 1e-6)
     direction_errors = np.where(observed, angle(first, second), np.nan)
-    rows = []
+    rows, review = [], []
     for landmark, name in FEEDBACK:
         side, joint = divmod(landmark, 3)
         is_wrist = joint == 2
@@ -396,7 +414,10 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=F
             # P90 avoids selecting an isolated spike. The example is the actual
             # frame nearest this error, so the slider and cue agree.
             magnitude = np.abs(diff[observed])
-            selection = np.fmax(magnitude, direction_errors[observed, side]) if joint == 0 else magnitude
+            full_error = np.abs(diff)
+            if joint == 0:
+                full_error = np.fmax(full_error, direction_errors[:, side])
+            selection = full_error[observed]
             p90 = np.percentile(selection,90)
             frame = int(observed[np.argmin(np.abs(selection-p90))])
             metric_precision = 2 if is_wrist and wrist_unit == 'torso' else 1
@@ -409,9 +430,13 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=F
                 row.update(expected=round(float(a[frame, index]),1), actual=round(float(b[frame, index]),1),
                            signed=round(float(diff[frame]),1))
             row.update(cues[frame])
+            interval = review_interval(ut, cues, full_error)
+            if interval is not None:
+                review.append(dict(landmark=landmark, name=name, **interval))
         if ep.shape[-1] == 3 and joint == 0:
             values = direction_errors[:, side]
             if np.unique(expert_frames[np.isfinite(values)]).size >= MIN_COMPARABLE_SAMPLES:
                 row['direction_mean'] = round(float(np.nanmean(values)),1)
         rows.append(row)
-    return dict(rows=rows, sample_count=SAMPLE_COUNT, expert_frames=expert_frames.tolist())
+    return dict(rows=rows, sample_count=SAMPLE_COUNT, expert_frames=expert_frames.tolist(),
+                review=sorted(review, key=lambda entry: entry['start_s']))

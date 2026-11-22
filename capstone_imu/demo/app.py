@@ -123,8 +123,10 @@ class Demo:
         for path in self.recording_directory(mode, role).glob('*.npz'):
             if RECORD_ID.fullmatch(path.stem):
                 with np.load(path, allow_pickle=False) as data:
-                    name = json.loads(str(data['metadata']))['saved_name']
-                recordings.append(dict(id=path.stem, name=name, saved_at=path.stat().st_mtime))
+                    metadata = json.loads(str(data['metadata']))
+                label = metadata['label']
+                recordings.append(dict(id=path.stem, name=metadata.get('saved_name') or label,
+                                       label=label, saved_at=path.stat().st_mtime))
         return sorted(recordings, key=lambda recording: recording['saved_at'], reverse=True)
 
     def expert_recordings(self, mode):
