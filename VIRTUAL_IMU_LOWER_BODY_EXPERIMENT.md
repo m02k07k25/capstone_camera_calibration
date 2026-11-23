@@ -66,3 +66,39 @@ cp outputs/fixed_lower_body_20261118/evaluate.py "$imu_run_dir/evaluate.py"
   --geometry --epochs 15 --learning-rate 0.001 --seed 42 --device cuda
 "$imu_python" "$imu_run_dir/evaluate.py"
 ```
+
+## 노트북에서 카메라·IMU 추론 확인
+
+2026-11-22 · `collect_data`의 `ea00d2e` 기준 · 대상 노트북 AMD Ryzen AI 5 430, Radeon 840M, RAM 16 GB
+
+코칭 데모(`motion_demo.py`)는 카메라 1대, 카메라 2대, IMU를 각각 입력 모드로 선택한다. **수집을 마친 뒤 CPU에서 자세를 계산한다.** 카메라 2대 모드는 시간 차가 22 ms 이내인 프레임을 짝짓고, 약 0.1초 간격으로 선택한 두 영상을 한 번의 YOLO 배치로 처리한 뒤 카메라 보정값으로 3D 관절을 복원한다. 카메라 재생에서는 양쪽 모드 모두 짧은 누락을 보간하고, 자세 평가는 관측값을 사용한다. [데모 수집·추론 코드](capstone_imu/demo/capture.py), [재생 보간 코드](capstone_imu/demo/motion.py)
+
+### 데스크톱 CPU 기준값
+
+Intel i5-14500에서 PyTorch 스레드 4개로 저장된 6초 구간을 분석했다. 경과 시간은 수집 완료 후 입력을 읽고 재생 데이터를 준비하기까지의 측정값이다.
+
+| 입력 모드 | 분석 입력 | 경과 시간 | 프로세스 최대 메모리 |
+|---|---:|---:|---:|
+| IMU 8개 | 300 샘플 | 0.79초 | 642 MiB |
+| 카메라 1대 (`imgsz=640`) | 60 프레임 | 2.94초 | 767 MiB |
+| 카메라 2대 (`imgsz=960`) | 57 프레임 쌍 | 6.72초 | 851 MiB |
+
+카메라 2대 분석은 이 구간에서 평균 초당 약 8.5쌍이었다. 촬영 중 3D 자세 갱신 목표를 초당 8~10회로 두고 실측할 수 있다. 10회에는 프레임 쌍당 약 100 ms, 30회에는 약 33 ms가 주어진다. Radeon 840M에서의 처리량, 화면 표시까지의 지연, 공유 메모리 사용량은 미측정이다.
+
+### GPU 실행 경로와 확인 순서
+
+1. **PyTorch ROCm/HIP.** AMD는 Radeon 840M을 `gfx1152`로 분류하고 해당 아키텍처용 Windows ROCm 패키지를 제공한다. 노트북의 OS·드라이버·Python 버전에 맞는 빌드에서 `torch.version.hip`와 `torch.cuda.is_available()`을 확인한다. HIP 빌드에서도 PyTorch 장치 이름은 `cuda:0`이다. 이 조합에서 프로젝트의 두 모델이 실제로 GPU에서 실행되는지는 실기 확인이 필요하다. [AMD 호환성 표](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html), [AMD PyTorch 설치 안내](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/pytorch/install.html), [AMD gfx1152 패키지](https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1152/), [PyTorch HIP 문서](https://docs.pytorch.org/docs/stable/notes/hip.html)
+2. **카메라 2대 실시간 테스트.** 별도의 `camera.stereo_pose live`는 촬영 중 두 장의 영상을 `yolo26n-pose.pt`에 한 배치로 넣고 3D 관절을 표시한다. 아래 명령에서 카메라 번호·캡처 해상도·보정 경로를 노트북 설정에 맞춘다. 같은 장면에서 `--device cpu`와 `--device 0`을 비교하고, GPU가 인식되는지와 함께 FPS·관절 유효율을 확인한다. YOLO 입력 크기 `--imgsz`는 캡처 해상도와 별도로 조정할 수 있다. 가중치는 `models/weights/yolo26n-pose.pt`에 준비한다. [독립 스테레오 실행 코드](camera/stereo_pose.py), [YOLO 장치 선택 코드](models/runtime.py)
+3. **IMU 추론.** 데모 모델 `outputs/models/imu_fixed_demo_real42.pt`는 Geometry TCN, 파라미터 656,416개, 입력 창 250 샘플(50 Hz에서 5초)이다. HIP가 작동하면 README의 전처리 완료 NPZ용 CLI에서 `--device cuda:0`으로 모델 계산을 시험할 수 있다. 보정과 회전 후처리에는 CPU를 함께 사용한다. 두 모델을 동시에 실행할 때는 우선 카메라를 GPU, IMU를 CPU에 배치하고 전체 지연을 측정한다. 코칭 화면에서 GPU를 선택하거나 두 모델을 동시에 분석하려면 별도 연결이 필요하다. [IMU 추론 명령](README.md#동작-코칭-데모), [IMU 장치 선택과 후처리](capstone_imu/inference/predictor.py)
+4. **Windows에서 ONNX Runtime DirectML도 시험할 수 있다.** Radeon 840M은 DirectX 12를 지원한다. YOLO Pose와 IMU TCN을 각각 ONNX로 내보내고 `DmlExecutionProvider`에서 CPU 결과와 정확도·처리 시간을 비교한다. 프로젝트에 ONNX 실행 경로를 연결하는 작업이 필요하다. [Radeon 840M 사양](https://www.amd.com/en/products/processors/laptop/ryzen/ai-400-series/amd-ryzen-ai-5-430.html), [Ultralytics ONNX 내보내기](https://docs.ultralytics.com/integrations/onnx/), [ONNX Runtime DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)
+
+```powershell
+.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.version.hip, torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+$poseCalibrationDir = 'outputs/collection_calibration'
+$poseCalibration = Get-Content (Join-Path $poseCalibrationDir 'active.json') -Raw | ConvertFrom-Json
+$poseStereoPath = Join-Path $poseCalibrationDir $poseCalibration.files.'stereo.npz'.path
+.\.venv\Scripts\python.exe -m camera.stereo_pose live `
+  --camera-a $poseCalibration.camera_indices.a --camera-b $poseCalibration.camera_indices.b `
+  --width $poseCalibration.image_size[0] --height $poseCalibration.image_size[1] `
+  --backend $poseCalibration.backend --stereo-calibration $poseStereoPath --imgsz 640 --device cpu
+```
