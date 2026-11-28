@@ -199,6 +199,8 @@ YOLO가 필요한 경우 추가 의존성을 설치합니다. 기존 CUDA용 PyT
 
 ## 동작 코칭 데모
 
+자세 특징, DTW 시점 대응, 구간별 속도 조절 및 리뷰 생성 과정은 [동작 매칭 보고서](MOTION_MATCHING_REPORT.md)에 정리했습니다.
+
 다른 PC에서는 `collect_data` 브랜치를 복제합니다.
 
 ```bash

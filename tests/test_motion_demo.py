@@ -240,6 +240,29 @@ class MotionDemoTests(unittest.TestCase):
         self.assertEqual(shallow['direction'], 'up')
         self.assertGreater(shallow['p90'], 25.)
 
+    def test_match_wrist_motion_with_hidden_elbows_and_hips(self):
+        expert = self.clip(self.pose)
+        user = self.clip(self.pose)
+        for clip, peak, amplitude in ((expert, .7, 1.), (user, 1.25, .85)):
+            clip.valid[:, [1, 4, 6, 7]] = False
+            clip.points[:, 2, 1] -= amplitude * np.interp(clip.times, [0, peak, 2], [0, 2, 0])
+        result = compare(expert, user, match_timing=True)
+        self.assertAlmostEqual(result['expert_frames'][75] / 60, .7, delta=.15)
+        self.assertEqual(result['rows'][0]['used_frames'], 0)
+
+    def test_display_fixes_hips_and_levels_shoulders_preserving_arm_direction(self):
+        clip = self.clip(self.pose)
+        clip.points[:, 8, 0] += clip.times * .5
+        clip.points[:, 6, 1] += clip.times * .2
+        clip.points[:, 0, 1] -= clip.times * .1
+        frames = np.asarray(clip_payload(clip)['frames'])
+        np.testing.assert_array_equal(frames[0, 6:9], frames[-1, 6:9])
+        np.testing.assert_allclose(frames[:, [0, 3], 1], -1.)
+        arm = frames[-1, 1] - frames[-1, 0]
+        original = (clip.points[-1, 1] - clip.points[-1, 0])[:2] * [-1, 1]
+        np.testing.assert_allclose(arm / np.linalg.norm(arm), original / np.linalg.norm(original), atol=.0002)
+        np.testing.assert_allclose(frames[:, [0, 3]].mean(axis=1), np.tile([0., -1.], (len(frames), 1)), atol=.0001)
+
     def test_guidance_uses_pose_at_each_progress_point(self):
         expert = self.clip(self.pose)
         user = self.clip(self.pose)
@@ -269,6 +292,18 @@ class MotionDemoTests(unittest.TestCase):
         self.assertEqual(wrists[1]['start_s'], 2.67)
         for entry in wrists:
             self.assertTrue(user.valid[entry['frame'],entry['landmark']])
+
+    def test_review_reports_observed_hand_height_through_brief_dropout(self):
+        expert = self.clip(self.pose)
+        user = self.clip(self.pose)
+        expert.points[:, 5, 1] = -2.
+        user.points[:, 5, 1] = -1.6
+        user.valid[20:23, 5] = False
+        result = compare(expert, user, feedback_level='relaxed')
+        height, = [item for item in result['review'] if item['name'] == '오른손 높이']
+        self.assertEqual(height['instruction'], '더 높이 들기')
+        self.assertLess(height['start_s'], .6)
+        self.assertGreater(height['end_s'], 1.)
 
     def test_angular_feedback_uses_at_least_three_degrees(self):
         tolerance = FEEDBACK_TOLERANCES['strict']
@@ -395,7 +430,7 @@ class MotionDemoTests(unittest.TestCase):
                 self.assertEqual(output['frames'][43][2], output['frames'][39][2])
                 self.assertIsNone(output['frames'][56][2])
                 self.assertIsNotNone(output['frames'][0][5])
-                self.assertTrue(all(frame[8] is None for frame in output['frames']))
+                self.assertTrue(all(frame[8] == [0., -1.4] for frame in output['frames']))
                 left_wrist = next(row for row in compare(expert, user)['rows'] if row['landmark'] == 2)
                 self.assertIsNone(left_wrist['cues'][18])
                 self.assertIsNone(left_wrist['cues'][43])

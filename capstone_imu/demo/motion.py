@@ -234,7 +234,26 @@ def display_points(clip, points, valid, observed):
     measured_lengths = lengths[measured_torso & (lengths>1e-6)]
     scale = float(np.median(measured_lengths)) if len(measured_lengths) else 1.
     center = np.median(anchor[measured_torso],axis=0) if measured_torso.any() else np.zeros(2)
-    return (points-np.where(torso[:,None],anchor,center)[:,None])/scale
+    display = (points-np.where(torso[:,None],anchor,center)[:,None])/scale
+    # Stabilize only the drawing. Keep arm vectors and shoulder rotation intact.
+    shoulders = valid[:, 0] & valid[:, 3]
+    midpoint = (display[:, 0] + display[:, 3]) / 2
+    if shoulders.any():
+        # Estimate the center from one shoulder while its partner is occluded.
+        for index in (0, 3):
+            offset = np.median(display[shoulders, index] - midpoint[shoulders], axis=0)
+            single = valid[:, index] & ~shoulders
+            midpoint[single] = display[single, index] - offset
+        anchored = valid[:, 0] | valid[:, 3]
+        display[anchored] += (np.array([0., -1.]) - midpoint[anchored])[:, None]
+    # Level the clavicle line without rotating either upper arm or forearm.
+    for shoulder in (0, 3):
+        visible = valid[:, shoulder]
+        lift = -1. - display[visible, shoulder, 1]
+        display[visible, shoulder:shoulder + 3, 1] += lift[:, None]
+    # Neutral drawing anchors shared by expert and user.
+    display[:, 6:9] = [[-.3, 0.], [.3, 0.], [0., -1.4]]
+    return display
 
 
 def fill_camera_gaps(clip, times, points, valid, interpolated, held):
@@ -298,6 +317,7 @@ def clip_payload(clip):
     elif clip.mode in ('mono', 'stereo'):
         fill_camera_gaps(clip, times, points, valid, interpolated, held)
     points = display_points(clip, points, valid, observed)
+    valid[:, 6:9] |= valid[:, :6].any(axis=1)[:, None]
     frames = [[point.round(4).tolist() if good else None for point,good in zip(frame,mask)]
               for frame,mask in zip(points,valid)]
     return dict(label=clip.label, saved_name=clip.saved_name, duration_s=round(float(times[-1]),2),
@@ -334,12 +354,38 @@ def correction_cue(joint, difference, direction_error, upper_delta, wrist_delta,
     return dict(direction='hold', instruction='자세 유지')
 
 
-def matching_features(angles, body):
-    # Arm directions distinguish poses with the same elevation and elbow angle.
+def matching_features(angles, body, points, valid, times):
+    # Shoulder-relative wrist travel remains observable when a hip or elbow is hidden.
+    segments = points[:, [1, 2, 4, 5]] - points[:, [0, 0, 3, 3]]
+    observed = valid[:, [1, 2, 4, 5]] & valid[:, [0, 0, 3, 3]]
+    upper_lengths = np.linalg.norm(segments[:, ::2], axis=-1)[observed[:, ::2]]
+    upper_lengths = upper_lengths[np.isfinite(upper_lengths) & (upper_lengths > 1e-6)]
+    scale = np.median(upper_lengths) if upper_lengths.size else 1.
+    travel = np.where(observed[..., None], segments / max(scale, 1e-6), np.nan)
     bones = body[:, [1, 2, 4, 5]] - body[:, [0, 1, 3, 4]]
     directions = np.where(np.linalg.norm(bones, axis=-1, keepdims=True) > 1e-6,
                           normalized(bones), np.nan)
-    return np.concatenate((angles / 90., directions.reshape(len(body), -1)), axis=1)
+    pose = np.column_stack((angles / 90., directions.reshape(len(body), -1)))
+    phase = np.column_stack((angles / 90., travel.reshape(len(body), -1)))
+    for channel in phase.T:
+        known = np.flatnonzero(np.isfinite(channel))
+        if len(known) < 3:
+            channel[:] = np.nan
+            continue
+        for left, right in zip(known[:-1], known[1:]):
+            if right > left + 1 and times[right] - times[left] <= .7:
+                channel[left:right] = np.interp(times[left:right], times[[left, right]], channel[[left, right]])
+        low, high = np.percentile(channel[known], (10, 90))
+        channel -= (low + high) / 2
+        channel /= max(high - low, .4)
+    phase = np.clip(phase, -1.5, 1.5)
+    # The same wrist position occurs on both the outward and return strokes.
+    radius = max(1, round(.15 / (times[1] - times[0])))
+    indices = np.arange(len(times))
+    before = phase[np.maximum(0, indices - radius)]
+    after = phase[np.minimum(len(times) - 1, indices + radius)]
+    change = np.where(np.isfinite(phase), np.clip(after - before, -.5, .5), np.nan)
+    return np.column_stack((pose * .55, phase, change))
 
 
 def match_pose_frames(expert, user):
@@ -347,19 +393,20 @@ def match_pose_frames(expert, user):
     difference = expert[:, None, :] - user[None, :, :]
     shared = np.isfinite(difference).sum(axis=-1)
     distance = np.nansum(difference ** 2, axis=-1) / np.maximum(shared, 1)
-    # Missing coordinates give less evidence for moving away from the diagonal.
-    distance += .4 * (1 - shared / expert.shape[1])
+    # A partially visible arm can still establish timing. Completely blank pairs
+    # follow the time prior instead of looking like a perfect pose match.
+    distance[shared == 0] = .08
     count = len(user)
     band = round(.4 * (count - 1))
     indices = np.arange(count)
-    distance += .02 * ((indices[:, None] - indices[None, :]) / band) ** 2
+    distance += .003 * ((indices[:, None] - indices[None, :]) / band) ** 2
 
     total = np.full((count + 1, count + 1), np.inf)
     total[0, 0] = 0.
     steps = np.zeros((count, count), dtype=np.uint8)
     for i in range(count):
         for j in range(max(0, i - band), min(count, i + band + 1)):
-            previous = (total[i, j], total[i, j + 1] + .01, total[i + 1, j] + .01)
+            previous = (total[i, j], total[i, j + 1] + .002, total[i + 1, j] + .002)
             step = min(range(3), key=previous.__getitem__)
             steps[i, j] = step
             total[i + 1, j + 1] = distance[i, j] + previous[step]
@@ -376,21 +423,57 @@ def match_pose_frames(expert, user):
     return (first + last) // 2
 
 
-def review_interval(times, cues, errors):
+def review_intervals(times, cues, errors, expert_frames):
     directions = np.array([cue['direction'] if cue else '' for cue in cues])
     edges = np.flatnonzero(np.r_[True, directions[1:] != directions[:-1], True])
-    strongest = None
+    strongest = {}
     for first, last in zip(edges[:-1], edges[1:]):
         if directions[first] in ('', 'hold') or times[last-1] - times[first] < .25:
             continue
+        if np.unique(expert_frames[first:last]).size < 3:
+            continue
         local = errors[first:last]
         percentile = np.percentile(local, 90)
-        if strongest is None or percentile > strongest[0]:
+        direction = directions[first]
+        if direction not in strongest or percentile > strongest[direction][0]:
             frame = int(first + np.argmin(np.abs(local - percentile)))
-            strongest = percentile, dict(start_s=round(float(times[first]),2),
+            strongest[direction] = percentile, dict(start_s=round(float(times[first]),2),
                                          end_s=round(float(times[last-1]),2),
                                          frame=frame, instruction=cues[frame]['instruction'])
-    return strongest[1] if strongest is not None else None
+    return [entry for _, entry in strongest.values()]
+
+
+def raised_hand_review(expert, user, expert_frames, ep, ev, up, uv, times, threshold):
+    """Compare observed wrist height above its own shoulder in the replay projection."""
+    expert_view = display_points(expert, ep, ev, ev)[expert_frames]
+    user_view = display_points(user, up, uv, uv)
+    entries = []
+    for shoulder, side in ((0, '왼손'), (3, '오른손')):
+        wrist = shoulder + 2
+        known = ev[expert_frames][:, [shoulder, wrist]].all(1) & uv[:, [shoulder, wrist]].all(1)
+        eh = expert_view[:, shoulder, 1] - expert_view[:, wrist, 1]
+        uh = user_view[:, shoulder, 1] - user_view[:, wrist, 1]
+        delta = eh - uh
+        for sign, cue in ((1, '더 높이 들기'), (-1, '조금 낮추기')):
+            active = (np.maximum(eh, uh) > 0) & (sign * delta >= threshold)
+            hits = np.flatnonzero(known & active)
+            best = None
+            for group in np.split(hits, np.where((np.diff(times[hits]) > .30) |
+                    (np.diff(np.cumsum(known & ~active)[hits]) > 0))[0] + 1):
+                if len(group) < 3 or len(np.unique(expert_frames[group])) < 3:
+                    continue
+                if times[group[-1]] - times[group[0]] < .25:
+                    continue
+                magnitude = sign * delta[group]
+                score = np.percentile(magnitude, 90)
+                if best is None or score > best[0]:
+                    frame = int(group[np.argmin(abs(magnitude - score))])
+                    best = score, dict(landmark=wrist, name=side+' 높이', instruction=cue,
+                                       start_s=round(float(times[group[0]]), 2),
+                                       end_s=round(float(times[group[-1]]), 2), frame=frame)
+            if best:
+                entries.append(best[1])
+    return entries
 
 
 def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=False):
@@ -404,7 +487,11 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=F
     user_body, _ = torso_coordinates(up, uv)
     expert_frames = np.arange(len(ut))
     if match_timing:
-        expert_frames = match_pose_frames(matching_features(a, expert_body), matching_features(b, user_body))
+        expert_points, user_points = (expert_body, user_body) if expert.mode == 'imu' else (ep, up)
+        expert_frames = match_pose_frames(
+            matching_features(a, expert_body, expert_points, ev, et),
+            matching_features(b, user_body, user_points, uv, ut),
+        )
         a = a[expert_frames]
         expert_body = expert_body[expert_frames]
     wrist_delta = expert_body[:, [2, 5]] - user_body[:, [2, 5]]
@@ -419,7 +506,8 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=F
     upper_delta = normalized(first) - normalized(second)
     observed = (np.linalg.norm(first, axis=-1) > 1e-6) & (np.linalg.norm(second, axis=-1) > 1e-6)
     direction_errors = np.where(observed, angle(first, second), np.nan)
-    rows, review = [], []
+    rows = []
+    review = raised_hand_review(expert, user, expert_frames, ep, ev, up, uv, ut, tolerance[2])
     for landmark, name in FEEDBACK:
         side, joint = divmod(landmark, 3)
         is_wrist = joint == 2
@@ -431,13 +519,24 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=F
             cues[frame] = correction_cue(joint, diff[frame], direction_errors[frame, side],
                                          upper_delta[frame, side], wrist_delta[frame, side], tolerance)
         row = dict(landmark=landmark, name=name, used_frames=len(observed), cues=cues)
+        full_error = np.abs(diff)
+        if joint == 0:
+            full_error = np.fmax(full_error, direction_errors[:, side])
+        for interval in review_intervals(ut, cues, full_error, expert_frames):
+            frame = interval['frame']
+            if joint != 2 and abs(diff[frame]) >= tolerance[0]:
+                # Describe the measured difference at the frame opened by this card.
+                if joint == 1:
+                    difference = '더 굽혀져' if diff[frame] > 0 else '덜 굽혀져'
+                else:
+                    difference = '더 올라가' if diff[frame] > 0 else '덜 올라가'
+                interval['instruction'] = (f"전문가보다 약 {abs(diff[frame]):.0f}° {difference} 있어요. "
+                                           + interval['instruction'])
+            review.append(dict(landmark=landmark, name=name, **interval))
         if np.unique(expert_frames[observed]).size >= MIN_COMPARABLE_SAMPLES:
             # P90 avoids selecting an isolated spike. The example is the actual
             # frame nearest this error, so the slider and cue agree.
             magnitude = np.abs(diff[observed])
-            full_error = np.abs(diff)
-            if joint == 0:
-                full_error = np.fmax(full_error, direction_errors[:, side])
             selection = full_error[observed]
             p90 = np.percentile(selection,90)
             frame = int(observed[np.argmin(np.abs(selection-p90))])
@@ -451,9 +550,6 @@ def compare(expert: Clip, user: Clip, *, feedback_level='strict', match_timing=F
                 row.update(expected=round(float(a[frame, index]),1), actual=round(float(b[frame, index]),1),
                            signed=round(float(diff[frame]),1))
             row.update(cues[frame])
-            interval = review_interval(ut, cues, full_error)
-            if interval is not None:
-                review.append(dict(landmark=landmark, name=name, **interval))
         if ep.shape[-1] == 3 and joint == 0:
             values = direction_errors[:, side]
             if np.unique(expert_frames[np.isfinite(values)]).size >= MIN_COMPARABLE_SAMPLES:
