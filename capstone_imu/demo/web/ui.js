@@ -1,7 +1,6 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const roles = ['expert', 'user'];
-const edges = [[0,1],[1,2],[3,4],[4,5],[0,3],[0,6],[3,7],[6,7],[8,0],[8,3]];
 const modes = {
     imu: ['IMU 8개 · 카메라 없이 기록', '3D 자세 추정'],
     mono: ['카메라 1대 · 같은 위치와 방향에서 촬영', '화면상의 2D 각도'],
@@ -96,35 +95,62 @@ function updatePoseBounds() {
     poseBounds = bounds;
 }
 
-function drawPose(ctx, frame, role, centerX, centerY, scale) {
-    const points = frame.map(point => point && [centerX+point[0]*scale, centerY+point[1]*scale]);
-    const isExpert = role === 'expert';
-    const color = isExpert ? '#138447' : '#285abd';
-    ctx.lineWidth = isExpert ? 7 : 3.5;
+function strokeBone(ctx, from, to) {
+    if (!from || !to) return;
+    ctx.beginPath();
+    ctx.moveTo(...from);
+    ctx.lineTo(...to);
+    ctx.stroke();
+}
+
+function jointDot(ctx, point, radius) {
+    if (!point) return;
+    ctx.beginPath();
+    ctx.arc(...point,radius,0,2*Math.PI);
+    ctx.fill();
+}
+
+function drawTorso(ctx, points, role) {
+    const left = points[0], right = points[3];
+    const [leftHip, rightHip, head] = points.slice(6);
+    const pelvis = leftHip && rightHip && [(leftHip[0]+rightHip[0])/2,(leftHip[1]+rightHip[1])/2];
+    const shoulder = left || right;
+    const chest = shoulder && [left && right ? (left[0]+right[0])/2 : (head || pelvis || shoulder)[0], shoulder[1]];
+    const midTorso = chest && pelvis && [(chest[0]+pelvis[0])/2, (chest[1]+pelvis[1])/2];
+    ctx.save();
+    ctx.strokeStyle = ctx.fillStyle = role === 'expert' ? '#138447' : '#285abd';
+    ctx.globalAlpha = .48;
+    ctx.lineWidth = role === 'expert' ? 4 : 2;
     ctx.lineCap = 'round';
-    ctx.strokeStyle = color;
-    for (const [a,b] of edges) {
-        if (!points[a] || !points[b]) continue;
+    strokeBone(ctx, head, chest);
+    strokeBone(ctx, left, chest);
+    strokeBone(ctx, right, chest);
+    strokeBone(ctx, chest, pelvis);
+    for (const point of [chest, midTorso, pelvis]) jointDot(ctx, point, ctx.lineWidth);
+    jointDot(ctx, head, role === 'expert' ? 7 : 4);
+    ctx.restore();
+}
+
+function drawArms(ctx, points, role) {
+    const isExpert = role === 'expert';
+    ctx.save();
+    ctx.strokeStyle = ctx.fillStyle = isExpert ? '#138447' : '#285abd';
+    ctx.lineWidth = isExpert ? 6 : 3;
+    ctx.lineCap = 'round';
+    for (const shoulder of [0,3]) {
+        strokeBone(ctx, points[shoulder], points[shoulder+1]);
+        strokeBone(ctx, points[shoulder+1], points[shoulder+2]);
+    }
+    const radius = isExpert ? 6 : 3.5;
+    for (const point of points.slice(0,6)) jointDot(ctx, point, radius);
+    if (points[activeJoint]) {
+        ctx.strokeStyle = '#d15c37';
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(...points[a]);
-        ctx.lineTo(...points[b]);
+        ctx.arc(...points[activeJoint],radius+4,0,2*Math.PI);
         ctx.stroke();
     }
-    points.forEach((point,index) => {
-        if (!point) return;
-        const radius = (index === 8 ? 6 : 3) + (isExpert ? 2 : 0);
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(...point,radius,0,2*Math.PI);
-        ctx.fill();
-        if (index === activeJoint) {
-            ctx.strokeStyle = '#d15c37';
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.arc(...point,radius+5,0,2*Math.PI);
-            ctx.stroke();
-        }
-    });
+    ctx.restore();
 }
 
 function draw() {
@@ -142,14 +168,16 @@ function draw() {
     const scale = Math.min(height*.84/(poseBounds.bottom-poseBounds.top),width*.84/(2*poseBounds.side));
     const centerY = (height-scale*(poseBounds.top+poseBounds.bottom))/2;
     const hasPreview = roles.some(role => !$(role+'-preview').hidden);
-    let hasRecording = false;
+    const poses = [];
     for (const role of roles) {
         const clip = state.clips[role];
         const visible = role === 'expert' || view !== 'collect';
         const index = playbackIndex(role,position);
         const frame = visible && clip?.frames[index];
-        if (frame) drawPose(ctx,frame,role,width*.5,centerY,scale);
-        hasRecording ||= Boolean(frame);
+        if (frame) {
+            const points = frame.map(p => p && [width*.5+p[0]*scale,centerY+p[1]*scale]);
+            poses.push({points, role});
+        }
         const notice = $(role+'-empty');
         const interpolated = frame && clip.interpolated_frames?.[index];
         const held = frame && clip.held_frames?.[index];
@@ -160,7 +188,9 @@ function draw() {
         notice.textContent = roleName+' · '+(interpolated ? gapName+' · 보간 표시'
             : held ? gapName+' · 유효 자세 유지' : frame && frame.some(Boolean) ? '일부 관절 미검출' : '이 구간의 자세 데이터 없음');
     }
-    $('pose-empty').hidden = hasRecording || hasPreview;
+    for (const pose of poses) drawTorso(ctx, pose.points, pose.role);
+    for (const pose of poses) drawArms(ctx, pose.points, pose.role);
+    $('pose-empty').hidden = poses.length > 0 || hasPreview;
 }
 
 function seek(value) {
