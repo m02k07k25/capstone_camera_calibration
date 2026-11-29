@@ -183,7 +183,7 @@ YOLO가 필요한 경우 추가 의존성을 설치합니다. 기존 CUDA용 PyT
 
 두 영상의 `grab_end_ns`를 기준으로 기본 20ms 이내의 가까운 프레임을 순서대로 한 번씩 대응시킨 뒤, 기존 `camera` 브랜치의 YOLO 검출·삼각측량을 실행합니다. 시차가 큰 프레임은 대응시키지 않습니다. 실제 노출 시차를 교정한 것은 아닙니다. 결과는 `derived/pose_<시각>/poses.jsonl`에 2D 관절·confidence, 유효성 mask를 포함한 COCO-17 3D(mm), 사용 프레임·시각으로 저장됩니다. `--limit 100`으로 일부만 처리할 수 있습니다.
 
-새 수집 후처리는 관측 COCO-17을 저장합니다. 기존 `python -m camera.stereo_pose live`의 Body24는 관절 이름/표시용 근사이며 실제 SMPL 피팅이 아닙니다. 또한 `data-ai` 모델의 50Hz 가속도·각속도·방향 입력으로 연결하려면 raw 단위 변환, 바이어스/부착 축 보정, 방향 추정과 재표본화가 별도로 필요합니다. 이 수집기는 raw 값을 보존하며 방향이나 물리 단위를 추측하지 않습니다.
+새 수집 후처리는 관측 COCO-17을 저장합니다. 기존 `python -m camera.stereo_pose live`의 Body24는 관절 이름/표시용 근사이며 실제 SMPL 피팅이 아닙니다. 또한 `data-ai` 모델의 60 Hz 가속도·각속도·방향 입력으로 연결하려면 raw 단위 변환, 바이어스/부착 축 보정, 방향 추정과 재표본화가 별도로 필요합니다. 이 수집기는 raw 값을 보존하며 방향이나 물리 단위를 추측하지 않습니다.
 
 ## 검증
 
@@ -208,7 +208,7 @@ git clone --branch collect_data https://github.com/m02k07k25/capstone_camera_cal
 cd capstone_camera_calibration
 ```
 
-데모는 포함된 추론용 IMU 모델 `outputs/models/imu_fixed_demo_real42.pt`와 부착 보정 파일
+데모는 포함된 추론용 IMU 모델 `outputs/models/imu_fixed_demo_real42_60hz.pt`와 부착 보정 파일
 `config/common_mount_calibration.json`을 기본값으로 사용합니다. 센서 부착 위치나 방향이 달라지면
 새 부착 상태에 맞는 보정 파일을 데모 설정에서 지정합니다. 연결 전에 새 PC의
 게이트웨이 포트와 카메라 번호를 맞춥니다.
@@ -235,10 +235,10 @@ python3 -m venv .venv
 전처리된 IMU 파일로 CLI 추론을 실행하려면 가상환경에서 다음 명령을 사용합니다.
 
 ```bash
-python -m capstone_imu predict --model outputs/models/imu_fixed_demo_real42.pt --input input_imu.npz --output outputs/predictions/pose.npz --device cpu --stride 125
+python -m capstone_imu predict --model outputs/models/imu_fixed_demo_real42_60hz.pt --input input_imu.npz --output outputs/predictions/pose.npz --device cpu --stride 150
 ```
 
-`input_imu.npz`에는 추론할 전처리 입력 파일의 경로를 지정합니다. 학습 데이터와 원본 수집 세션은
+`input_imu.npz`에는 60 Hz로 전처리한 입력 파일의 경로를 지정합니다. 학습 데이터와 원본 수집 세션은
 이 브랜치에 포함하지 않습니다.
 
 전문가 기록과 사용자 기록은 자세 분석이 끝나면 자동으로 보관됩니다. **전문가 불러오기**와

@@ -101,6 +101,10 @@ class Demo:
         self.list_directory.mkdir(exist_ok=True)
         self.settings_path = directory/'settings.json'
         user_settings = json.loads(self.settings_path.read_text(encoding='utf-8')) if self.settings_path.exists() else {}
+        version = user_settings.pop('settings_version', 1)
+        legacy_model = IMU_MODEL.with_name('imu_fixed_demo_real42.pt')
+        if version == 1 and Path(user_settings.get('imu_model', '')).resolve() == legacy_model.resolve():
+            user_settings['imu_model'] = str(IMU_MODEL)
         self.settings = validate_settings({**defaults(),**user_settings})
         self.lock = threading.Lock()
         self.job = dict(running=False, message='', revision=0)
@@ -290,7 +294,7 @@ class Demo:
         with self.lock:
             if self.job['running']:
                 raise ValueError('기록과 분석이 끝난 뒤 설정을 저장하세요.')
-            write_json(self.settings_path,changed)
+            write_json(self.settings_path,dict(changed, settings_version=2))
             self.settings = changed
             self.job.update(message='설정을 저장했습니다.', error=None, mode=None,
                             revision=self.job['revision']+1)

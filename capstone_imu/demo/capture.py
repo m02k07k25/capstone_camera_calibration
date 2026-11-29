@@ -24,7 +24,7 @@ PROJECT = next((path for path in (ML,*ML.parents) if (path/'collection'/'record.
 if str(PROJECT) not in sys.path:
     sys.path.append(str(PROJECT))
 SESSION_DIR = PROJECT/'data/sessions'
-IMU_MODEL = ML/'outputs/models/imu_fixed_demo_real42.pt'
+IMU_MODEL = ML/'outputs/models/imu_fixed_demo_real42_60hz.pt'
 IMU_CALIBRATION = PROJECT/'config/common_mount_calibration.json'
 CONFIG = PROJECT/'config/collection.json'
 CAMERA_MODEL = PROJECT/'models/weights/yolo26n-pose.pt'
@@ -71,7 +71,7 @@ def configure_cpu():
 
 
 @lru_cache(maxsize=3)
-def prepared_imu_input(session, source_revision, calibration_path, calibration_revision, preamble_s=None):
+def prepared_imu_input(session, source_revision, calibration_path, calibration_revision, frame_rate, preamble_s=None):
     """Keep preprocessed inputs for a few recent takes, keyed by raw/calibration revisions."""
     from capstone_imu.real.multisession_prepare import SMPL_AXES, MAPPING, load_imu_streams, prepare_imu_inputs
 
@@ -82,7 +82,7 @@ def prepared_imu_input(session, source_revision, calibration_path, calibration_r
     ups = {name:np.asarray(sensor['reference_up_sensor']) for name,sensor in cal['sensors'].items()}
     axes = {**SMPL_AXES,'left_hand':(18,20),'right_hand':(19,21)}
     streams = load_imu_streams(session, preamble_s=preamble_s, reference_ups=ups)
-    q, features, _, coverage, *_ = prepare_imu_inputs(streams,mounts,ups,axes)
+    q, features, _, coverage, *_ = prepare_imu_inputs(streams,mounts,ups,axes,rate=frame_rate)
     return q, features, coverage.all(axis=1)
 
 
@@ -94,24 +94,26 @@ def imu_clip(session, start, end, settings, status, *, preamble_s=None):
     calibration_path = Path(settings['imu_calibration']).resolve()
     calibration_revision = digest(calibration_path)
     source_revision = tuple(file_revision(session/name) for name in ('session.json','imu_raw.csv'))
+    model_path = Path(settings['imu_model'])
+    revision = digest(model_path)
+    model, checkpoint = load_imu_model(str(model_path.resolve()),revision)
+    frame_rate = float(checkpoint['frame_rate_hz'])
+    stride = max(1, int(checkpoint['window_size']) // 2)
     status('초기 차렷 자세와 IMU 신호를 보정 중입니다.')
     try:
         q, features, valid = prepared_imu_input(session.resolve(), source_revision, calibration_path,
-                                               calibration_revision, preamble_s)
+                                               calibration_revision, frame_rate, preamble_s)
     except InitialStaticError as exc:
         raise ValueError('녹화 시작 부분에서 IMU 기준 자세를 찾지 못했습니다. '
                          '동기화 대기부터 첫 3초 동안 양팔을 내린 채 차렷을 유지하고 다시 녹화하세요.') from exc
     keep = (q>=start) & (q<end)
     q, features, valid = q[keep], features[keep], valid[keep]
-    model_path = Path(settings['imu_model'])
-    revision = digest(model_path)
-    model, checkpoint = load_imu_model(str(model_path.resolve()),revision)
     rotations = np.broadcast_to(np.eye(3,dtype=np.float32),(len(q),24,3,3)).copy()
     observed = np.zeros(len(q),bool)
     status('IMU 신호로 관절 자세를 계산 중입니다.')
     for a,b in contiguous_ranges(valid):
-        if b-a>=50:
-            rotations[a:b] = predict_sequence(model,features[a:b],checkpoint,torch.device('cpu'),125)
+        if b-a>=frame_rate:
+            rotations[a:b] = predict_sequence(model,features[a:b],checkpoint,torch.device('cpu'),stride)
             observed[a:b] = True
     if not observed.any():
         raise ValueError('선택 구간에 8개 IMU가 1초 이상 함께 수신된 부분이 없습니다.')
