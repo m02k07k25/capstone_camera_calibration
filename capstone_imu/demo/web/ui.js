@@ -15,7 +15,8 @@ let sessionFolders = new Map();
 let importEntries = [];
 let playbackRate = Number($('playback-rate').value);
 let matchedPlayback = false;
-let poseBounds = {side:1.35, top:-1.7, bottom:.3};
+const displayLegLength = .65; // In torso-length units below the fixed hips.
+let poseBounds = {side:1.35, top:-1.7, bottom:displayLegLength};
 let savedLists = [], listSessions = new Map();
 let listDraft = {id:'', entries:[], dirty:false};
 let listSaving = false;
@@ -81,7 +82,7 @@ function playbackIndex(role, position) {
 }
 
 function updatePoseBounds() {
-    const bounds = {side:1.35, top:-1.7, bottom:.3};
+    const bounds = {side:1.35, top:-1.7, bottom:displayLegLength};
     for (const role of view === 'collect' ? ['expert'] : roles) {
         for (const frame of state.clips[role]?.frames || []) {
             for (const point of frame) {
@@ -110,7 +111,7 @@ function jointDot(ctx, point, radius) {
     ctx.fill();
 }
 
-function drawTorso(ctx, points, role) {
+function drawTorso(ctx, points, role, scale) {
     const left = points[0], right = points[3];
     const [leftHip, rightHip, head] = points.slice(6);
     const pelvis = leftHip && rightHip && [(leftHip[0]+rightHip[0])/2,(leftHip[1]+rightHip[1])/2];
@@ -126,7 +127,14 @@ function drawTorso(ctx, points, role) {
     strokeBone(ctx, left, chest);
     strokeBone(ctx, right, chest);
     strokeBone(ctx, chest, pelvis);
-    for (const point of [chest, midTorso, pelvis]) jointDot(ctx, point, ctx.lineWidth);
+    strokeBone(ctx, leftHip, rightHip);
+    for (const hip of [leftHip, rightHip]) {
+        if (!hip) continue;
+        const legEnd = [hip[0], hip[1] + displayLegLength * scale];
+        strokeBone(ctx, hip, legEnd);
+        jointDot(ctx, legEnd, ctx.lineWidth);
+    }
+    for (const point of [chest, midTorso, pelvis, leftHip, rightHip]) jointDot(ctx, point, ctx.lineWidth);
     jointDot(ctx, head, role === 'expert' ? 7 : 4);
     ctx.restore();
 }
@@ -188,7 +196,7 @@ function draw() {
         notice.textContent = roleName+' · '+(interpolated ? gapName+' · 보간 표시'
             : held ? gapName+' · 유효 자세 유지' : frame && frame.some(Boolean) ? '일부 관절 미검출' : '이 구간의 자세 데이터 없음');
     }
-    for (const pose of poses) drawTorso(ctx, pose.points, pose.role);
+    for (const pose of poses) drawTorso(ctx, pose.points, pose.role, scale);
     for (const pose of poses) drawArms(ctx, pose.points, pose.role);
     $('pose-empty').hidden = poses.length > 0 || hasPreview;
 }
