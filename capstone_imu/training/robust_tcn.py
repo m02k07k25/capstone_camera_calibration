@@ -109,10 +109,10 @@ def make_eval_loader(dataset):
 
 
 class PerturbedLoader:
-    def __init__(self,loader,mean,std,device,seed=20261118):
+    def __init__(self,loader,mean,std,device,seed=20261118,frame_rate=50):
         self.loader,self.device=loader,device
         self.augment=RealismAugment(mean,std,rot_max_deg=10.,wobble_max_deg=3.,noise_frac=.02,
-                                   noise_lowpass=True,seed=seed)
+                                   noise_lowpass=True,seed=seed,frame_rate=frame_rate)
     def __iter__(self):
         for x,r,p,o,*validity in self.loader:
             x,r,p=self.augment(x.to(self.device),r.to(self.device),p.to(self.device))
@@ -128,9 +128,9 @@ class RescaledModel(torch.nn.Module):
     def forward(self,x):return self.model((x*self.new_std+self.new_mean-self.old_mean)/self.old_std)
 
 
-def metrics_pair(model,loader,mean,std,device,*,arm_direction=False):
+def metrics_pair(model,loader,mean,std,device,*,arm_direction=False,frame_rate=50):
     clean=evaluate(model,loader,device,arm_direction=arm_direction)
-    perturbed=evaluate(model,PerturbedLoader(loader,mean,std,device),device,arm_direction=arm_direction)
+    perturbed=evaluate(model,PerturbedLoader(loader,mean,std,device,frame_rate=frame_rate),device,arm_direction=arm_direction)
     metric='arm_direction_deg' if arm_direction else 'upper_rotation_deg'
     return dict(clean=clean,perturbed=perturbed,
                 selection_score=.5*(clean[metric]+perturbed[metric]))
@@ -159,6 +159,7 @@ def main():
     continuation.add_argument('--extend-from',type=Path,
         help='Continue a completed run into a new output, retaining optimizer, RNG and epoch history')
     p.add_argument('--device',default='cuda')
+    p.add_argument('--frame-rate',type=int,default=50)
     args=p.parse_args()
     if args.wrist_rotation_weight is not None and (not np.isfinite(args.wrist_rotation_weight) or args.wrist_rotation_weight<=0):
         raise ValueError('Wrist rotation weight must be finite and positive')
@@ -172,6 +173,12 @@ def main():
     random.seed(args.seed);np.random.seed(args.seed)
     train_data,train_payload=load_cache(args.cache,'train')
     val_data,_=load_cache(args.cache,'validation')
+    window=train_data.tensors[0].shape[1]
+    if val_data.tensors[0].shape[1]!=window:
+        raise ValueError('Training and validation window lengths differ')
+    summary_path=args.cache/'summary.json'
+    if summary_path.exists() and json.loads(summary_path.read_text()).get('frame_rate',args.frame_rate)!=args.frame_rate:
+        raise ValueError('Cached sample rate differs from the requested sample rate')
     mean,std=train_payload['input_mean'],train_payload['input_std']
     train_loader=DataLoader(train_data,batch_sampler=MixedBatchSampler(len(train_data),32,True,args.seed),
                             num_workers=0,pin_memory=True)
@@ -198,7 +205,7 @@ def main():
     optimizer=torch.optim.SGD(model.parameters(),lr=args.learning_rate,momentum=.9,weight_decay=1e-4)
     augmentation=RealismAugment(mean,std,yaw=args.yaw,rot_max_deg=args.rot_max_deg,
         wobble_max_deg=args.wobble_max_deg,noise_frac=args.noise_frac,noise_lowpass=True,
-        tissue_gain=args.tissue_gain,seed=args.seed)
+        tissue_gain=args.tissue_gain,seed=args.seed,frame_rate=args.frame_rate)
     config={k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()
             if k not in ('resume','extend_from') and v is not None}
     model_config=dict(base_config,architecture=model.architecture)
@@ -248,7 +255,7 @@ def main():
             if not torch.isfinite(loss):raise RuntimeError('Non-finite training loss')
             loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);optimizer.step()
             total+=loss.item();count+=1
-        validation=metrics_pair(model,val_loader,mean,std,device,arm_direction=bool(args.arm_direction_selection))
+        validation=metrics_pair(model,val_loader,mean,std,device,arm_direction=bool(args.arm_direction_selection),frame_rate=args.frame_rate)
         row=dict(epoch=epoch,train_loss=total/max(count,1),learning_rate=args.learning_rate,
                  seconds=time.monotonic()-clock,**validation)
         history.append(row)
@@ -259,8 +266,8 @@ def main():
         print(json.dumps(row,ensure_ascii=False),flush=True)
         checkpoint=dict(model_state_dict=best_state,latest_model_state_dict=_cpu_state_dict(model),
             optimizer_state_dict=optimizer.state_dict(),input_mean=mean,input_std=std,model_config=model_config,
-            sensor_names=list(SENSOR_NAMES),joint_names=list(JOINT_NAMES),window_size=250,window_stride=125,
-            evaluation_window_stride=250,boundary_trim=5,target_windows=0,frame_rate_hz=50,
+            sensor_names=list(SENSOR_NAMES),joint_names=list(JOINT_NAMES),window_size=window,window_stride=window//2,
+            evaluation_window_stride=window,boundary_trim=5,target_windows=0,frame_rate_hz=args.frame_rate,
             source_group_splits=base_checkpoint['source_group_splits'],sequence_splits=base_checkpoint['sequence_splits'],
             best_selection_score=best_score,best_clean_validation_deg=best_clean,best_epoch=best_epoch,
             best_clean_model_state_dict=best_clean_state,best_clean_epoch=best_clean_epoch,

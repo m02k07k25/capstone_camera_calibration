@@ -1,0 +1,71 @@
+{
+  "base": "outputs/train_60hz_20261129/virtual.pt",
+  "model": "outputs/train_60hz_20261129/real.pt",
+  "parameters": 656416,
+  "train_windows": 606,
+  "validation_windows": 94,
+  "test_windows": 80,
+  "best_epoch": 1434,
+  "epochs": 1600,
+  "baseline_validation": {
+    "arm_dir_deg": 13.63147944126149,
+    "arm_elev_deg": 8.82563518709851,
+    "elbow_angle_deg": 12.619931984287593,
+    "per_bone_direction_deg": {
+      "left_upper_arm": 13.474503552354863,
+      "left_forearm": 11.279400203285762,
+      "right_upper_arm": 16.1815600724434,
+      "right_forearm": 13.590453936961934,
+      "shoulder_line": 7.386684350920644,
+      "hip_line": 7.139982176250585,
+      "torso": 3.6715797142265956
+    },
+    "valid_arm_frame_counts": [
+      18069,
+      15065,
+      19567,
+      19282
+    ]
+  },
+  "zero_shot_test": {
+    "arm_dir_deg": 11.82122944892463,
+    "arm_elev_deg": 8.36408205850855,
+    "elbow_angle_deg": 10.356468705300252,
+    "per_bone_direction_deg": {
+      "left_upper_arm": 12.591178439471935,
+      "left_forearm": 12.272914640560495,
+      "right_upper_arm": 13.488263113429326,
+      "right_forearm": 8.932561602236756,
+      "shoulder_line": 5.673642920679988,
+      "hip_line": 4.195549405270006,
+      "torso": 2.472362681709124
+    },
+    "valid_arm_frame_counts": [
+      15055,
+      12596,
+      17015,
+      16743
+    ]
+  },
+  "fine_tuned_test": {
+    "arm_dir_deg": 4.058899275263649,
+    "arm_elev_deg": 2.424864941912883,
+    "elbow_angle_deg": 3.1723394567560135,
+    "per_bone_direction_deg": {
+      "left_upper_arm": 4.249828363708071,
+      "left_forearm": 3.8549253452236822,
+      "right_upper_arm": 4.276726303078166,
+      "right_forearm": 3.854117089044675,
+      "shoulder_line": 4.091105924741231,
+      "hip_line": 3.537469750712723,
+      "torso": 1.8247176093562558
+    },
+    "valid_arm_frame_counts": [
+      15055,
+      12596,
+      17015,
+      16743
+    ]
+  },
+  "caveat": "Same wearer and mounts, held-out sessions. Camera directions do not label full 3D wrist twist or SMPL collar/shoulder local rotations; metrics differ from AMASS local-geodesic error."
+}

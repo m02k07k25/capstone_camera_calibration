@@ -61,7 +61,8 @@ def fix_demo_pose(local, root):
     return fixed, np.broadcast_to(root[0], root.shape)
 
 
-def prepend_attention_pose(local, root, rest):
+def prepend_attention_pose(local, root, rest, rate=RATE):
+    prefix, static = 3 * rate, 2 * rate
     references = dict(zip((16, 18, 17, 19, 0, 9), (
         initial_bone_world(name) for name in ('left_upper_arm', 'left_forearm',
             'right_upper_arm', 'right_forearm', 'pelvis', 'chest'))))
@@ -72,17 +73,17 @@ def prepend_attention_pose(local, root, rest):
         static_global.append(rotation)
         static_local.append(parent_rotation.T @ rotation)
 
-    blend = np.arange(PREFIX_FRAMES - STATIC_FRAMES) / (PREFIX_FRAMES - STATIC_FRAMES)
+    blend = np.arange(prefix - static) / (prefix - static)
     blend = blend**2 * (3 - 2 * blend)
     delta = np.asarray(static_local).transpose(0, 2, 1) @ local[0]
     rotation_vectors = Rotation.from_matrix(delta).as_rotvec()
     transition = Rotation.from_rotvec((blend[:, None, None] * rotation_vectors).reshape(-1, 3)).as_matrix()
     transition = np.asarray(static_local) @ transition.reshape(-1, 24, 3, 3)
-    still = np.repeat(np.asarray(static_local)[None], STATIC_FRAMES, axis=0)
+    still = np.repeat(np.asarray(static_local)[None], static, axis=0)
     local = np.concatenate((still, transition, local))
     positions = np.empty((len(local), 24, 3))
     rotations = np.empty_like(local)
-    positions[:, 0] = np.concatenate((np.repeat(root[:1], PREFIX_FRAMES, axis=0), root))
+    positions[:, 0] = np.concatenate((np.repeat(root[:1], prefix, axis=0), root))
     rotations[:, 0] = local[:, 0]
     for joint, parent in enumerate(JOINT_PARENTS[1:], start=1):
         rotations[:, joint] = rotations[:, parent] @ local[:, joint]
@@ -122,7 +123,7 @@ def simulate_sensor(q, acc, gyro, mount, reference, prefix, rng, replay_period=N
     return t, a_raw, g_raw, a_raw*acc_step, g_raw*gyro_step
 
 
-def recover_sensor(q, stream, interval, mounting, name):
+def recover_sensor(q, stream, interval, mounting, name, rate=RATE):
     t, a_raw, g_raw, acc, gyro = stream
     still = (t >= interval[0]) & (t <= interval[1])
     bias = np.median(gyro[still], axis=0)
@@ -141,17 +142,17 @@ def recover_sensor(q, stream, interval, mounting, name):
     physical = []
     for signal in (acc, gyro-bias_history):
         interpolated = np.stack([np.interp(q, t, axis) for axis in signal.T], axis=1)
-        physical.append(filter_valid_runs(interpolated @ mount, valid))
+        physical.append(filter_valid_runs(interpolated @ mount, valid, fs=rate))
     relative = Slerp(t, Rotation.from_matrix(initial.T @ orientation))(np.clip(q, t[0], t[-1])).as_matrix()
     recovered = initial_bone_world(name) @ mount.T @ relative @ mount
     return np.concatenate(physical, axis=1), recovered, valid
 
 
 def replay_motion(path, calibration, reference, rng, frame_count=None, *, repeat_timing=False,
-                  mount_jitter_deg=0., match_initial_heading=True, fixed_demo_pose=False):
+                  mount_jitter_deg=0., match_initial_heading=True, fixed_demo_pose=False, rate=RATE):
     indices = calibration['sensor_joint_indices']
     with np.load(path, allow_pickle=False) as motion:
-        if int(motion['frame_rate']) != RATE or list(motion['sensor_joint_indices']) != indices:
+        if int(motion['frame_rate']) != rate or list(motion['sensor_joint_indices']) != indices:
             raise ValueError(f'{path}: unexpected virtual sensor layout or frame rate')
         rest = motion['smpl_rest_joints'].reshape(24, 3)
         local = motion['all_local_rotations'][:frame_count]
@@ -160,11 +161,11 @@ def replay_motion(path, calibration, reference, rng, frame_count=None, *, repeat
             local, root = fix_demo_pose(local, root)
         elif match_initial_heading:
             local, root = align_initial_heading(local, root)
-        local, positions, rotations = prepend_attention_pose(local, root, rest)
+        local, positions, rotations = prepend_attention_pose(local, root, rest, rate)
         sensor_pos = sensor_positions(positions, rotations, motion['sensor_offsets_body'], indices)
     clean_rotation = rotations[:, indices]
-    clean_acc, clean_gyro, clean_imu = calculate_virtual_imu(sensor_pos, clean_rotation, RATE)
-    q = np.arange(len(local)) / RATE
+    clean_acc, clean_gyro, clean_imu = calculate_virtual_imu(sensor_pos, clean_rotation, rate)
+    q = np.arange(len(local)) / rate
     capture_period = float(reference['duration_s']) if repeat_timing else None
     streams = []
     for index, name in enumerate(MODEL_SENSORS):
@@ -176,12 +177,12 @@ def replay_motion(path, calibration, reference, rng, frame_count=None, *, repeat
         streams.append(simulate_sensor(q, clean_acc[:, index], clean_gyro[:, index], mount,
             reference, f"n{sensor['node']}_", rng, capture_period))
     interval = find_initial_static([(t, gyro) for t, _, _, _, gyro in streams])
-    recovered = [recover_sensor(q, stream, interval, calibration['sensors'][name], reference_sensor)
+    recovered = [recover_sensor(q, stream, interval, calibration['sensors'][name], reference_sensor, rate)
                  for stream, name, reference_sensor in zip(streams, MODEL_SENSORS, REFERENCE_SENSORS)]
     imu, orientation, coverage = (np.stack(values, axis=1) for values in zip(*recovered))
     torso_valid, _ = relative_rotation_valid(orientation[:, 6], orientation[:, 7], 120.)
-    coverage[:, 6] &= ~latch_invalid_after_failure(torso_valid, 15)
-    valid = coverage.all(axis=1) & (q >= PREFIX_FRAMES/RATE)
+    coverage[:, 6] &= ~latch_invalid_after_failure(torso_valid, round(.3*rate))
+    valid = coverage.all(axis=1) & (q >= 3.)
     features = features_from(imu, orientation)
     if not np.isfinite(features).all():
         raise ValueError(f'{path}: recovered features are not finite')

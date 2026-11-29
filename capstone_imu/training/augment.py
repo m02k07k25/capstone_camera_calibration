@@ -27,7 +27,7 @@ import torch
 from capstone_imu.core.imu_smpl24 import matrix_to_rotation_6d, rotation_6d_to_matrix
 
 PELVIS, CHEST = 6, 7
-DT = 1.0 / 50.0  # model contract: 50 Hz
+DT = 1.0 / 50.0
 TISSUE_SCALE = (1.0, 0.35, 0.35, 1.0, 0.35, 0.35, 0.35, 0.35)  # upper arms slip most
 
 
@@ -41,10 +41,10 @@ def band_limit(noise: torch.Tensor, taps: int = 9) -> torch.Tensor:
     return y.view(B, S, C, T).permute(0, 3, 1, 2)
 
 
-def vee_rate(D: torch.Tensor) -> torch.Tensor:
-    """Angular velocity of a rotation sequence D [B,T,S,3,3] in its own frame (first-order, per 50 Hz step)."""
+def vee_rate(D: torch.Tensor, dt: float = DT) -> torch.Tensor:
+    """Angular velocity of a rotation sequence D [B,T,S,3,3] in its own frame (first-order, per sample)."""
     M = D[:, :-1].transpose(-1, -2) @ D[:, 1:]
-    w = torch.stack((M[..., 2, 1] - M[..., 1, 2], M[..., 0, 2] - M[..., 2, 0], M[..., 1, 0] - M[..., 0, 1]), -1) / (2 * DT)
+    w = torch.stack((M[..., 2, 1] - M[..., 1, 2], M[..., 0, 2] - M[..., 2, 0], M[..., 1, 0] - M[..., 0, 1]), -1) / (2 * dt)
     return torch.cat((w, w[:, -1:]), dim=1)
 
 
@@ -69,7 +69,8 @@ def axis_angle_to_matrix(v: torch.Tensor) -> torch.Tensor:
 class RealismAugment:
     def __init__(self, input_mean, input_std, yaw: bool = False, mount_deg: float = 0.0, noise: bool = False,
                  chest_dropout: float = 0.0, seed: int = 0, rot_max_deg: float = 0.0, noise_frac: float = 0.0,
-                 tissue_gain: float = 0.0, noise_lowpass: bool = False, wobble_max_deg: float = 0.0) -> None:
+                 tissue_gain: float = 0.0, noise_lowpass: bool = False, wobble_max_deg: float = 0.0, frame_rate: int = 50) -> None:
+        self.dt = 1.0 / frame_rate
         self.mean = torch.as_tensor(input_mean, dtype=torch.float32).view(1, 1, 8, 12)
         self.std = torch.as_tensor(input_std, dtype=torch.float32).view(1, 1, 8, 12)
         self.yaw, self.mount_deg, self.noise, self.chest_dropout = yaw, mount_deg, noise, chest_dropout
@@ -134,7 +135,7 @@ class RealismAugment:
             amplitude=self._rand(B,8,1,device=device)*math.radians(self.wobble_max_deg)
             frequency=.4+1.1*self._rand(B,8,1,device=device)
             phase=2*math.pi*self._rand(B,8,1,device=device)
-            tt=torch.arange(T,device=device,dtype=features.dtype).view(1,T,1,1)*DT
+            tt=torch.arange(T,device=device,dtype=features.dtype).view(1,T,1,1)*self.dt
             argument=2*math.pi*frequency[:,None]*tt+phase[:,None]
             angle=.5*amplitude[:,None]*(torch.sin(argument)-torch.sin(phase[:,None]))
             rate=.5*amplitude[:,None]*2*math.pi*frequency[:,None]*torch.cos(argument)
@@ -147,12 +148,12 @@ class RealismAugment:
             scale = torch.tensor(TISSUE_SCALE, device=device).view(1, 8, 1, 1)
             gain = self._rand(B, 8, 1, 1, device=device) * self.tissue_gain * scale
             G = gain * self._randn(B, 8, 3, 3, device=device) / math.sqrt(3.0)
-            v = torch.cumsum(torch.einsum("bsij,btsj->btsi", G, gyro), dim=1) * DT
+            v = torch.cumsum(torch.einsum("bsij,btsj->btsi", G, gyro), dim=1) * self.dt
             D = axis_angle_to_matrix(v - v[:, :1])                       # [B,T,8,3,3], identity at t0
             R = torch.stack((col0, col1, torch.cross(col0, col1, dim=-1)), dim=-1) @ D
             col0, col1 = R[..., 0], R[..., 1]
             acc = torch.einsum("btsji,btsj->btsi", D, acc)
-            gyro = torch.einsum("btsji,btsj->btsi", D, gyro) + vee_rate(D)
+            gyro = torch.einsum("btsji,btsj->btsi", D, gyro) + vee_rate(D, self.dt)
         rotations = []
         if self.mount_deg > 0:
             rotations.append(axis_angle_to_matrix(self._randn(B, 8, 3, device=device) * math.radians(self.mount_deg)))

@@ -237,9 +237,9 @@ def fit_common_mounts(split,R_world_camera):
     return result,{sensor:np.asarray(info[sensor]['reference_up_sensor']) for sensor in result}
 
 
-def prepare_imu_inputs(streams, mounts, reference_ups, axes=None):
+def prepare_imu_inputs(streams, mounts, reference_ups, axes=None, *, rate=50):
     """Build model inputs and masks from IMU streams, independently of camera labels."""
-    q=np.arange(0,float(streams['duration_s']),.02)
+    q=np.arange(0,float(streams['duration_s']),1/rate)
     imu=np.zeros((len(q),8,6));orientation=np.zeros((len(q),8,3,3));coverage=np.ones((len(q),8),bool)
     tilt_corrections={}
     for index,sensor in enumerate(MODEL_SENSORS):
@@ -253,22 +253,22 @@ def prepare_imu_inputs(streams, mounts, reference_ups, axes=None):
         coverage[:,index]=cov
         acc=np.stack([np.interp(q,t,streams[prefix+'acc'][:,j]) for j in range(3)],axis=1)@mount
         gyro=np.stack([np.interp(q,t,streams[prefix+'gyro'][:,j]) for j in range(3)],axis=1)@mount
-        imu[:,index,:3]=filter_valid_runs(acc,cov)
-        imu[:,index,3:]=filter_valid_runs(gyro,cov)
+        imu[:,index,:3]=filter_valid_runs(acc,cov,fs=rate)
+        imu[:,index,3:]=filter_valid_runs(gyro,cov,fs=rate)
         rel=Slerp(t,Rotation.from_matrix(streams[prefix+'relative']))(np.clip(q,t[0],t[-1])).as_matrix()
         orientation[:,index]=initial_bone_world(sensor, axes)@mount.T@rel@mount
     torso_good,torso_relative_deg=relative_rotation_valid(orientation[:,6],orientation[:,7],120.)
-    torso_bad=latch_invalid_after_failure(torso_good,15)  # .3s guard; no new known reference before next recording
+    torso_bad=latch_invalid_after_failure(torso_good,round(.3*rate))  # .3s guard; no new known reference before next recording
     coverage[:,6]&=~torso_bad
     features=features_from(imu.astype(np.float32),orientation.astype(np.float32))
     return q, features, orientation, coverage, tilt_corrections, torso_relative_deg, torso_bad
 
 
-def prepare_session(name,mounts,R_world_camera,reference_ups):
+def prepare_session(name,mounts,R_world_camera,reference_ups, *, rate=50):
     output=OUT/'prepared'/f'{name}.npz'
     with np.load(OUT/'streams'/f'{name}.npz') as streams:
         q,features,orientation,coverage,tilt_corrections,torso_relative_deg,torso_bad = prepare_imu_inputs(
-            streams,mounts,reference_ups)
+            streams,mounts,reference_ups,rate=rate)
         origin=int(streams['origin_ns'])
         initial_static=streams['static_window'].tolist()
     lt,points,valid,label_origin=load_world_labels(name,R_world_camera)
@@ -288,8 +288,8 @@ def prepare_session(name,mounts,R_world_camera,reference_ups):
     ranges=contiguous_ranges(usable)
     segment=np.full(len(q),-1,np.int16)
     for k,(a,b) in enumerate(ranges):
-        if b-a>=50:segment[a:b]=k
-    fragments=fragment_windows(segment>=0,250,125,50)
+        if b-a>=rate:segment[a:b]=k
+    fragments=fragment_windows(segment>=0,5*rate,round(2.5*rate),rate)
     starts=np.array([start for start,length in fragments],dtype=np.int64)
     if not np.isfinite(features).all() or not np.isfinite(label).all():raise ValueError(f'Non-finite prepared data: {name}')
     np.savez_compressed(output,features=features,sensor_orientations=orientation.astype(np.float32),time_s=q,
@@ -299,7 +299,7 @@ def prepare_session(name,mounts,R_world_camera,reference_ups):
             window_valid_lengths=[length for start,length in fragments],minimum_intact_fragment_seconds=1.,
             tail_padding='repeat last input; no target/evaluation supervision on padded frames',
             calibration='shared training-camera mount fit + per-recording known initial N-pose',max_interpolation_gap_s=MAX_GAP,
-            calibration_frames_excluded_before_s=3.,training_stride_frames=125,
+            calibration_frames_excluded_before_s=3.,training_stride_frames=round(2.5*rate),frame_rate_hz=rate,
             gross_pelvis_chest_rotation_limit_deg=120.,gross_rotation_guard_seconds=.3,
             gross_mount_failure_policy='exclude rest of recording until next known initial calibration',
             note='Long holes masked; orientation after missing angular velocity retains uncertainty, not an exact reconstruction.'))))

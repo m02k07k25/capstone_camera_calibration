@@ -90,13 +90,13 @@ def fit_normalizer(staging, names):
     return mean.astype(np.float32), std.astype(np.float32)
 
 
-def write_cache(output, fold, staging, records, mean, std):
+def write_cache(output, fold, staging, records, mean, std, window_size=250):
     if not records:
         raise ValueError(f'No intact input fragments in {fold}')
     path = output/(fold+'.pt')
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         n = len(records)
-        shapes = [(n, 250, 96), (n, 250, 24, 6), (n, 250, 24, 3), (n, 24, 3), (n, 250)]
+        shapes = [(n, window_size, 96), (n, window_size, 24, 6), (n, window_size, 24, 3), (n, 24, 3), (n, window_size)]
         arrays = [np.memmap(Path(temporary)/str(i), mode='w+', dtype=np.bool_ if i==4 else np.float32,
                             shape=shape) for i, shape in enumerate(shapes)]
         x, rotations, positions, offsets, mask = arrays

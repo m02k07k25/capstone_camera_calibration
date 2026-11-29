@@ -24,16 +24,20 @@ from capstone_imu.training.trainer import MixedBatchSampler,_atomic_save_checkpo
 OUT=WORK/'outputs/real_multisession_20261117'
 
 
-def read_windows(names,overlap):
+def read_windows(names,overlap,data_dir=None,frame_rate=50):
+    if data_dir is None:data_dir=OUT
+    window=5*frame_rate
     xs,ys,ms,records=[],[],[],[]
     for name in names:
-        with np.load(OUT/'prepared'/f'{name}.npz') as d:
+        with np.load(data_dir/'prepared'/f'{name}.npz') as d:
+            if 'time_s' in d and not np.isclose(np.median(np.diff(d['time_s'])),1/frame_rate,rtol=.01):
+                raise ValueError(f'{name} sample rate differs from model input')
             targets,masks=make_targets(d['label_points'],d['label_valid'])
-            fragments=fragment_windows(d['segment_id']>=0,250,125 if overlap else 250,50)
+            fragments=fragment_windows(d['segment_id']>=0,window,window//2 if overlap else window,frame_rate)
             for start,length in fragments:
                 sl=slice(start,start+length)
                 if masks[sl,:4].mean()<.5:continue
-                x,y,m=pad_fragment(d['features'][sl],targets[sl],masks[sl],250)
+                x,y,m=pad_fragment(d['features'][sl],targets[sl],masks[sl],window)
                 xs.append(x);ys.append(y);ms.append(m)
                 records.append(dict(session=name,start_frame=int(start),observed_frames=int(length)))
     if not xs:raise RuntimeError('No usable 5s windows after input/label quality masks')
@@ -85,6 +89,7 @@ def main():
         help='Store history and evaluation files separately from the shared prepared sessions')
     p.add_argument('--extend-from',type=Path,help='Retain completed run history, latest weights and optimizer in a new output')
     p.add_argument('--device',default='cuda')
+    p.add_argument('--data-dir',type=Path,default=OUT)
     args=p.parse_args()
     if args.output.exists():raise RuntimeError('Refusing to overwrite a trained model')
     results_dir=args.results_dir
@@ -100,9 +105,9 @@ def main():
         saved=torch.load(args.extend_from,map_location=device,weights_only=True)
         if not saved.get('training_complete'):raise RuntimeError('Extension source must be complete')
         if args.epochs<=saved['real_completed_epochs']:raise RuntimeError('Extension epochs must exceed completed epochs')
-    split=json.loads((OUT/'split.json').read_text())
+    split=json.loads((args.data_dir/'split.json').read_text())
     base=args.base or (Path(saved['real_finetune']['base']) if saved else choose_virtual_base())
-    fingerprints={name:hashlib.sha256((OUT/name).read_bytes()).hexdigest()
+    fingerprints={name:hashlib.sha256((args.data_dir/name).read_bytes()).hexdigest()
                   for name in ('prepare_summary.json','common_mount_calibration.json','split.json')}
     if saved:
         if Path(saved['real_finetune']['base']).resolve()!=base.resolve():raise RuntimeError('Extension changes the original virtual teacher')
@@ -117,8 +122,9 @@ def main():
         if previous!=fingerprints:raise RuntimeError('Extension changes preprocessing; preserve the original input contract')
     model,checkpoint=load_model_checkpoint(base,device)
     mean,std=checkpoint['input_mean'].to(device),checkpoint['input_std'].to(device)
-    train_tensors,train_records=read_windows(split['train'],True)
-    val_tensors,val_records=read_windows(split['validation'],False)
+    frame_rate=int(checkpoint['frame_rate_hz'])
+    train_tensors,train_records=read_windows(split['train'],True,args.data_dir,frame_rate)
+    val_tensors,val_records=read_windows(split['validation'],False,args.data_dir,frame_rate)
     train_raw,train_target,train_mask=train_tensors
     # Teacher sees training inputs only. Distillation does not introduce held-out labels.
     teacher=[];model.eval()
@@ -129,7 +135,7 @@ def main():
     loader=DataLoader(TensorDataset(*train_tensors,teacher),batch_sampler=MixedBatchSampler(len(train_raw),32,True,42),
                       num_workers=0,pin_memory=True)
     optimizer=torch.optim.SGD(model.parameters(),lr=.001,momentum=.9,weight_decay=1e-4)
-    augmentation=RealismAugment(checkpoint['input_mean'],checkpoint['input_std'],rot_max_deg=3.,wobble_max_deg=1.,noise=True,seed=42)
+    augmentation=RealismAugment(checkpoint['input_mean'],checkpoint['input_std'],rot_max_deg=3.,wobble_max_deg=1.,noise=True,seed=42,frame_rate=frame_rate)
     weights=BONE_WEIGHTS.to(device);unlabelled=torch.tensor(UNLABELLED_JOINTS,device=device)
     baseline_validation=evaluate_windows(model,checkpoint,val_tensors,device)
     best=baseline_validation['arm_dir_deg'];best_state=_cpu_state_dict(model);best_epoch=0;history=[];start=1;continuation=[]
@@ -189,7 +195,7 @@ def main():
         print(json.dumps(row),flush=True)
         progress=dict(model_state_dict=best_state,latest_model_state_dict=_cpu_state_dict(model),
             input_mean=checkpoint['input_mean'].cpu(),input_std=checkpoint['input_std'].cpu(),model_config=checkpoint['model_config'],
-            sensor_names=checkpoint['sensor_names'],joint_names=checkpoint['joint_names'],window_size=250,frame_rate_hz=50,
+            sensor_names=checkpoint['sensor_names'],joint_names=checkpoint['joint_names'],window_size=5*frame_rate,frame_rate_hz=frame_rate,
             real_training_history=history,real_completed_epochs=epoch,best_epoch=best_epoch,
             best_validation_arm_direction_deg=best,training_complete=False,
             preprocessing_sha256=fingerprints,real_continuation=continuation,
@@ -209,16 +215,16 @@ def main():
             train_windows=len(train_records),validation_windows=len(val_records),best_epoch=best_epoch,
             epochs=args.epochs,baseline_validation=baseline_validation,best_validation_arm_direction_deg=best,
             test_evaluation_deferred=True,continuation=continuation,
-            prepared_summary_sha256=hashlib.sha256((OUT/'prepare_summary.json').read_bytes()).hexdigest(),
-            mount_calibration_sha256=hashlib.sha256((OUT/'common_mount_calibration.json').read_bytes()).hexdigest(),
-            split_sha256=hashlib.sha256((OUT/'split.json').read_bytes()).hexdigest())
+            prepared_summary_sha256=hashlib.sha256((args.data_dir/'prepare_summary.json').read_bytes()).hexdigest(),
+            mount_calibration_sha256=hashlib.sha256((args.data_dir/'common_mount_calibration.json').read_bytes()).hexdigest(),
+            split_sha256=hashlib.sha256((args.data_dir/'split.json').read_bytes()).hexdigest())
         (results_dir/'real_training_results_pending_test.json').write_text(json.dumps(pending,ensure_ascii=False,indent=2)+'\n')
         for name,records in (('train',train_records),('validation',val_records)):
             (results_dir/f'{name}_windows.json').write_text(json.dumps(records,indent=2)+'\n')
         print('Real model selected using validation only. Test deferred to frozen final evaluation.',flush=True)
         return
     # Only after validation selection is frozen do we load test windows and compute metrics.
-    test_tensors,test_records=read_windows(split['test'],False)
+    test_tensors,test_records=read_windows(split['test'],False,args.data_dir,frame_rate)
     fine_test=evaluate_windows(model,checkpoint,test_tensors,device)
     baseline,_=load_model_checkpoint(base,device)
     zero_test=evaluate_windows(baseline,checkpoint,test_tensors,device)

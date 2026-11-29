@@ -20,6 +20,8 @@ outputs/*
 !outputs/models/
 outputs/models/*
 !outputs/models/imu_fixed_demo_real42.pt
+!outputs/models/imu_fixed_demo_real42_60hz.pt
+!outputs/models/imu_fixed_demo_real42_60hz_results.json
 synthetic_rehab_motions/
 /data/
 tmp/
