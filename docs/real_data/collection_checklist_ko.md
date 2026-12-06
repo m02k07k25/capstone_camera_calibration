@@ -5,7 +5,7 @@
 ## A. 수집 전 (한 번만)
 
 - [ ] 수집 PC의 `collect_data`에 V4 커밋 `a2e56e6`(펌웨어)·`60b5164`(PC 수집 코드) 받기: V4 펌웨어(±1000 dps/±8 g, unicast, anchor 검사, 측정 범위 보고) + PC 수집 코드(1초 유예, 보정 사본, `imu_nodes`/`warnings`)
-- [ ] **게이트웨이와 노드 8대 모두 V4로 다시 플래시**(ID 유지). 노드 부팅 로그 `NODE_START`에 `fw_build=4,gyro_fs_dps=1000,accel_fs_g=8`, 이어서 `GATEWAY_PEER,...,unicast=1` 확인
+- [ ] **게이트웨이 V4 이상, 노드 8대 모두 V5로 다시 플래시**(ID 유지). 노드 부팅 로그 `NODE_START`에 `fw_build=5,gyro_fs_dps=1000,accel_fs_g=8`, 이어서 `GATEWAY_PEER,...,unicast=1` 확인
 - [ ] 8노드 시험 수집 후 `session.json`의 `imu_nodes`가 모두 같고 `warnings`가 비었는지 확인
 - [ ] 센서마다 ID 스티커 부착, `config/collection.json`의 `nodes.N.mount`에 부위 이름 기록
   - `left_upper_arm`, `left_forearm`, `left_hand`, `right_upper_arm`, `right_forearm`, `right_hand`, `pelvis`, `chest`
