@@ -17,6 +17,8 @@ COMMANDS = {
     "rehab-templates": "capstone_imu.data.rehab.create_shoulder_rehab_dataset",
     "rehab-build": "capstone_imu.data.rehab.build_dataset",
     "rehab-combine": "capstone_imu.data.rehab.combine_datasets",
+    "real-prepare": "capstone_imu.real.prepare",
+    "real-train": "capstone_imu.real.train_real",
 }
 
 
