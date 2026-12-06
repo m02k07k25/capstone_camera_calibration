@@ -17,7 +17,7 @@ import webbrowser
 import numpy as np
 
 from .capture import (ML, CONFIG, SESSION_DIR, IMU_MODEL, IMU_CALIBRATION, CAMERA_MODEL,
-                      collect_session, configure_cpu, imu_clip, camera_clip, live_clip)
+                      check_collection, collect_session, configure_cpu, imu_clip, camera_clip, live_clip)
 from .motion import Clip, align_motion_start, clip_payload, compare
 from config.settings import load_config, write_json
 
@@ -98,7 +98,9 @@ class Demo:
         self.settings = validate_settings({**defaults(),**user_settings})
         self.lock = threading.Lock()
         self.job = dict(running=False, message='', revision=0)
-        self.collection = dict(phase='idle', missing_nodes=None, session=None)
+        self.collection = dict(phase='idle', missing_nodes=None, session=None, cameras=[None,None],
+                               calibration=None, device_error='')
+        self.collection_duration = None
         self.stop = threading.Event()
         self.worker = None
 
@@ -258,19 +260,72 @@ class Demo:
             write_json(self.settings_path,changed)
             self.settings = changed
 
+    def connect_collection(self):
+        with self.lock:
+            if self.job['running']:
+                raise ValueError('다른 기록을 처리 중입니다.')
+            self.stop = threading.Event()
+            self.collection.update(phase='checking', missing_nodes=None, session=None,
+                                   cameras=[None,None], calibration=None, device_error='')
+            self.collection_duration = None
+            self.job.update(running=True, message='', mode='collect', role='user', error=None, preview=None)
+            self.worker = threading.Thread(target=self.run_collection_check,
+                                           args=(deepcopy(self.settings), self.stop), daemon=True)
+            self.worker.start()
+
     def begin_collection(self, duration):
         if (isinstance(duration, bool) or not isinstance(duration, (int, float))
                 or not math.isfinite(duration) or duration <= 0):
             raise ValueError('수집 시간을 초 단위로 입력하세요.')
         with self.lock:
-            if self.job['running']:
-                raise ValueError('다른 기록을 처리 중입니다.')
+            if (self.job.get('mode') != 'collect' or not self.job['running']
+                    or self.collection['phase'] != 'ready' or self.stop.is_set()):
+                raise ValueError('먼저 카메라 2대, IMU 8개와 활성 보정을 확인하세요.')
+            self.collection_duration = duration
+            self.collection['phase'] = 'starting'
+            self.stop.set()
             self.stop = threading.Event()
-            self.collection = dict(phase='opening', missing_nodes=None, session=None)
-            self.job.update(running=True, message='', mode='collect', role='user', error=None, preview=None)
-            self.worker = threading.Thread(target=self.run_collection,
-                                           args=(duration, deepcopy(self.settings), self.stop), daemon=True)
-            self.worker.start()
+
+    def run_collection_check(self, settings, check_stop):
+        def progress(event):
+            with self.lock:
+                if check_stop.is_set() or self.collection['phase'] == 'starting':
+                    return
+                if 'calibration' in event:
+                    self.collection['calibration'] = event['calibration']
+                if 'frames' in event:
+                    self.collection['cameras'] = [frame is not None for frame in event['frames']]
+                if 'ready_nodes' in event:
+                    self.collection['missing_nodes'] = sorted(set(range(1,9)) - set(event['ready_nodes']))
+                device_errors = [f'{name.upper()} · {message}'
+                                 for name, message in sorted(event.get('camera_errors', {}).items())]
+                device_errors.append(event.get('gateway_error'))
+                self.collection['device_error'] = ' · '.join(filter(None, device_errors))
+                ready = (self.collection['cameras'] == [True,True] and self.collection['missing_nodes'] == []
+                         and (self.collection['calibration'] or {}).get('valid')
+                         and not self.collection['device_error'])
+                self.collection['phase'] = 'ready' if ready else 'checking'
+
+        error = None
+        try:
+            check_collection(settings, self.sessions, progress, check_stop)
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+        with self.lock:
+            duration, record_stop = self.collection_duration, self.stop
+            self.collection_duration = None
+            if error or duration is None or record_stop.is_set():
+                self.collection['missing_nodes'] = None
+                self.collection['device_error'] = ''
+                self.finish_collection('failed' if error else 'idle', error)
+                return
+            self.collection.update(phase='opening', cameras=[None,None], missing_nodes=None)
+        self.run_collection(duration, settings, record_stop)
+
+    def finish_collection(self, phase, error):
+        self.collection.update(phase=phase, cameras=[None,None])
+        self.job.update(running=False, error=error, message=error or '',
+                        revision=self.job['revision']+1)
 
     def run_collection(self, duration, settings, stop):
         def progress(event):
@@ -278,6 +333,8 @@ class Demo:
                 self.collection.update(phase=event['phase'], session=Path(event['session']).name)
                 if 'ready_nodes' in event:
                     self.collection['missing_nodes'] = sorted(set(range(1,9)) - set(event['ready_nodes']))
+                if 'frames' in event:
+                    self.collection['cameras'] = [frame is not None for frame in event['frames']]
 
         error = None
         try:
@@ -290,9 +347,7 @@ class Demo:
         with self.lock:
             if self.collection['phase'] == 'imu_failure':
                 error = '유효한 IMU 신호가 끊겨 수집을 중단했습니다.'
-            self.collection['phase'] = phase
-            self.job.update(running=False, error=error, message=error or '',
-                            revision=self.job['revision']+1)
+            self.finish_collection(phase, error)
 
     def begin(self, mode, role, source, name=None, start=None, end=None, save_name=None, list_id=None, item_index=None):
         if mode not in MODES or role not in ROLES or source not in ('live','session','list'):
@@ -438,6 +493,8 @@ class Handler(BaseHTTPRequestHandler):
             app = self.server.app
             if self.path=='/api/start':
                 app.begin(**data)
+            elif self.path=='/api/collect/connect':
+                app.connect_collection()
             elif self.path=='/api/collect':
                 app.begin_collection(**data)
             elif self.path=='/api/select-expert':
@@ -448,7 +505,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(app.save_list(**data))
                 return
             elif self.path=='/api/stop':
-                app.stop.set()
+                with app.lock:
+                    app.stop.set()
             else:
                 self.respond({'error':'요청 경로가 잘못되었습니다.'},404)
                 return

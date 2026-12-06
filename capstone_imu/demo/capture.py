@@ -274,8 +274,7 @@ def recording_status(elapsed, duration):
     return f'동작 기록 중 · {max(0., duration-elapsed):.1f}초 남음'
 
 
-def collect_session(settings, raw_directory, duration, on_progress, stop):
-    from collection.record import record
+def collection_config(settings, raw_directory):
     from config.settings import load_config
 
     config = load_config(CONFIG)
@@ -286,6 +285,27 @@ def collect_session(settings, raw_directory, duration, on_progress, stop):
     if config['cameras']['a'] == config['cameras']['b']:
         raise ValueError('서로 다른 카메라 번호 두 개를 지정하세요.')
     config['output_directory'] = str(raw_directory.resolve())
+    return config
+
+
+def check_collection(settings, raw_directory, on_progress, stop):
+    from collection.calibrate import validate_calibration
+    from collection.preview import preview_devices
+
+    config = collection_config(settings, raw_directory)
+    try:
+        manifest, _ = validate_calibration(config, CONFIG)
+        calibration = dict(valid=True, created_utc=manifest.get('created_utc'))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        calibration = dict(valid=False, error=str(exc))
+    on_progress(dict(calibration=calibration))
+    preview_devices(config, CONFIG, stop, on_progress, required_nodes=8, allow_missing_cameras=True)
+
+
+def collect_session(settings, raw_directory, duration, on_progress, stop):
+    from collection.record import record
+
+    config = collection_config(settings, raw_directory)
     return record(config, CONFIG, duration=duration, preview=False,
                   required_nodes=8, stop_event=stop, on_progress=on_progress)
 

@@ -41,9 +41,13 @@
         <div class="collect-body">
           <form id="collect-form">
             <label>수집 시간 (초)<input id="collect-duration" type="number" min="1" step="1" value="60" required></label>
-            <div class="collect-actions"><button class="primary" id="collect-start" type="submit">수집 시작</button><button class="subtle" id="collect-stop" type="button" disabled>수집 종료</button></div>
+            <div class="collect-actions"><button class="subtle" id="collect-connect" type="button">연결</button><button class="primary" id="collect-start" type="submit" disabled>수집 시작</button><button class="subtle" id="collect-stop" type="button" disabled>수집 종료</button></div>
           </form>
+          <div class="node-report"><span>카메라 A</span><strong id="collect-camera-a">—</strong></div>
+          <div class="node-report"><span>카메라 B</span><strong id="collect-camera-b">—</strong></div>
           <div class="node-report"><span>미수신 노드</span><strong id="collect-nodes" role="status">—</strong></div>
+          <div class="node-report"><span>스테레오 보정</span><strong id="collect-calibration">—</strong></div>
+          <p id="collect-issue" class="form-note" hidden></p>
           <p id="collect-session" class="form-note" hidden></p>
         </div>
       </article>

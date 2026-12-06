@@ -89,7 +89,8 @@ input:not([type=range]),select { min-width:0; width:100%; border:1px solid var(-
 .node-report { display:flex; justify-content:space-between; gap:12px; padding-top:12px; margin-top:14px; border-top:1px solid var(--line); font-size:13px; }
 #collect-nodes { color:var(--quiet); }
 #collect-nodes.missing { color:#863a14; }
-#collect-session { margin:9px 0 0; overflow-wrap:anywhere; }
+#collect-session,#collect-issue { margin:9px 0 0; overflow-wrap:anywhere; }
+#collect-issue { color:#863a14; }
 .list-items { max-height:180px; overflow:auto; margin:0; padding-left:26px; font-size:13px; }
 .list-items li { padding:5px 3px; }
 .list-entry { display:flex; align-items:center; justify-content:space-between; gap:6px; }

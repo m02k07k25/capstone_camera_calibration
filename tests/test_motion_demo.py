@@ -2,6 +2,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -308,6 +309,49 @@ class MotionDemoTests(unittest.TestCase):
                 self.assertEqual(state['active_list']['index'], 1)
                 self.assertNotIn('user', state['clips'])
 
+    def connect_collection(self, demo, *, cameras=(True, True), nodes=tuple(range(1,9)), calibration_error=None):
+        checked, released = Event(), Event()
+
+        def preview(config, config_path, stop, progress, **options):
+            frames = [object() if ready else None for ready in cameras]
+            progress(dict(frames=frames, ready_nodes=nodes))
+            checked.set()
+            if stop.wait(5):
+                released.set()
+
+        manifest = {'created_utc': '2026-11-19T02:00:00+00:00'}
+        with (patch('collection.calibrate.validate_calibration', return_value=(manifest, {}),
+                    side_effect=calibration_error) as validate,
+              patch('collection.preview.preview_devices', side_effect=preview) as check):
+            demo.connect_collection()
+            self.assertTrue(checked.wait(5), demo.job)
+            self.assertEqual(validate.call_args.args, check.call_args.args[:2])
+            self.assertEqual(check.call_args.kwargs['required_nodes'], 8)
+        return released
+
+    def test_collection_requires_both_cameras_all_nodes_and_active_calibration(self):
+        for options, missing, calibration_valid in (
+            (dict(cameras=(True, False)), [], True),
+            (dict(nodes=(1,2,4,5,6,7,8)), [3], True),
+            (dict(calibration_error=ValueError('No active calibration')), [], False),
+        ):
+            with self.subTest(options=options), TemporaryDirectory() as temp:
+                root = Path(temp)
+                demo = Demo(root/'demo', root/'sessions')
+                with self.assertRaisesRegex(ValueError, '활성 보정'):
+                    demo.begin_collection(60)
+                self.connect_collection(demo, **options)
+                self.assertEqual(demo.collection['phase'], 'checking')
+                self.assertEqual(demo.collection['cameras'], list(options.get('cameras', (True,True))))
+                self.assertEqual(demo.collection['missing_nodes'], missing)
+                self.assertEqual(demo.collection['calibration']['valid'], calibration_valid)
+                with self.assertRaisesRegex(ValueError, '활성 보정'):
+                    demo.begin_collection(60)
+                demo.stop.set()
+                demo.worker.join(5)
+                self.assertEqual(demo.collection['phase'], 'idle')
+                self.assertFalse(demo.sessions.exists())
+
     def test_collection_uses_stereo_and_imu_and_reports_missing_node_ids(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -315,6 +359,7 @@ class MotionDemoTests(unittest.TestCase):
             session = demo.sessions/'session_collection'
 
             def fake_record(config, config_path, **kwargs):
+                self.assertTrue(released.is_set())
                 self.assertEqual(config['output_directory'], str(demo.sessions))
                 self.assertEqual(config['gateway']['port'], demo.settings['serial_port'])
                 self.assertEqual(config['cameras']['width'], demo.settings['stereo_width'])
@@ -326,11 +371,15 @@ class MotionDemoTests(unittest.TestCase):
                 raise RuntimeError('Test signal loss')
 
             with patch('collection.record.record', side_effect=fake_record):
+                released = self.connect_collection(demo)
+                self.assertEqual(demo.collection['phase'], 'ready')
                 demo.begin_collection(60)
                 demo.worker.join(5)
             self.assertFalse(demo.worker.is_alive())
             self.assertEqual(demo.job['mode'], 'collect')
-            self.assertEqual(demo.collection, dict(phase='failed', missing_nodes=[3,7], session=session.name))
+            self.assertEqual(demo.collection['phase'], 'failed')
+            self.assertEqual(demo.collection['missing_nodes'], [3,7])
+            self.assertEqual(demo.collection['session'], session.name)
             self.assertIn('수집을 중단', demo.job['error'])
 
     def test_collection_returns_existing_session_format_to_replay_catalog(self):
@@ -348,10 +397,13 @@ class MotionDemoTests(unittest.TestCase):
                 return session
 
             with patch('collection.record.record', side_effect=fake_record):
+                self.connect_collection(demo)
                 demo.begin_collection(60)
                 demo.worker.join(5)
             self.assertFalse(demo.worker.is_alive())
-            self.assertEqual(demo.collection, dict(phase='complete', missing_nodes=[], session=session.name))
+            self.assertEqual(demo.collection['phase'], 'complete')
+            self.assertEqual(demo.collection['missing_nodes'], [])
+            self.assertEqual(demo.collection['session'], session.name)
             self.assertIsNone(demo.job['error'])
             for mode in ('imu','mono','stereo'):
                 self.assertEqual(demo.session_catalog(mode)[0]['name'], session.name)

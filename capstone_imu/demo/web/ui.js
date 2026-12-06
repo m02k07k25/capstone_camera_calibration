@@ -14,6 +14,7 @@ const modeNames = {imu:'IMU', mono:'카메라 1대', stereo:'카메라 2대'};
 let mode = 'imu', view = 'imu', state = {clips:{}}, activeJoint = null;
 let busy = false, revision = -1, importRole = null, playbackFrame = null, beginTime;
 let jobMode = null, collectionStopping = false;
+let collectionState = null;
 let sessionFolders = new Map();
 let feedbackArms = [];
 let playbackRate = Number($('playback-rate').value);
@@ -48,9 +49,13 @@ function buttons() {
         button.disabled = busy || (role === 'user' && !state.clips.expert);
     });
     const collecting = jobMode === 'collect' && view === 'collect';
+    const checking = collecting && ['checking','ready'].includes(collectionState?.phase);
     $('play').disabled = $('scrub').disabled = $('playback-rate').disabled = (busy && !collecting) || !state.clips.expert;
-    $('collect-start').disabled = $('collect-duration').disabled = busy;
+    $('collect-connect').disabled = busy;
+    $('collect-start').disabled = !busy || !checking || collectionState.phase !== 'ready' || collectionStopping;
+    $('collect-duration').disabled = busy && !checking;
     $('collect-stop').disabled = !busy || !collecting || collectionStopping;
+    $('collect-stop').textContent = checking ? '연결 해제' : '수집 종료';
     const active = state.active_list;
     $('active-list').hidden = !active;
     $('active-list-label').textContent = active ? active.name+' · '+(active.index+1)+'/'+active.count : '';
@@ -308,12 +313,26 @@ async function refresh(autoplay = true) {
 }
 
 function renderCollection(collection) {
-    const phases = {idle:'대기', opening:'장치 연결 중', warmup:'동기화 대기', recording:'수집 중',
+    collectionState = collection;
+    const phases = {idle:'대기', checking:'연결 확인 중', ready:'수집 준비 완료', starting:'수집 준비 중',
+        opening:'장치 연결 중', warmup:'동기화 대기', recording:'수집 중',
         imu_failure:'수신 중단', cancelled:'수집 취소', failed:'수집 중단', complete:'저장 완료'};
-    $('collect-phase').textContent = collectionStopping ? '저장 중' : phases[collection.phase];
+    const checking = ['checking','ready'].includes(collection.phase);
+    $('collect-phase').textContent = collectionStopping ? (checking ? '해제 중' : '저장 중') : phases[collection.phase];
+    for (const [index, camera] of ['a','b'].entries()) {
+        const ready = collection.cameras?.[index];
+        $('collect-camera-'+camera).textContent = ready == null ? '—' : (ready ? '확인됨' : '미확인');
+    }
     const nodes = collection.missing_nodes;
     $('collect-nodes').textContent = nodes === null ? '—' : (nodes.length ? nodes.join(', ')+'번' : '없음');
     $('collect-nodes').classList.toggle('missing',Boolean(nodes?.length));
+    const calibration = collection.calibration;
+    const timestamp = calibration?.created_utc ? new Date(calibration.created_utc) : null;
+    $('collect-calibration').textContent = !calibration ? '—' : !calibration.valid ? '확인 필요'
+        : timestamp && Number.isFinite(timestamp.getTime()) ? timestamp.toLocaleString() : '적용됨';
+    const issue = $('collect-issue');
+    issue.textContent = [calibration?.error, collection.device_error].filter(Boolean).join(' · ');
+    issue.hidden = !issue.textContent;
     const session = $('collect-session');
     session.hidden = !collection.session || ['opening','warmup','recording'].includes(collection.phase);
     session.textContent = collection.session ? '세션 '+collection.session : '';
@@ -608,19 +627,29 @@ $('cancel').addEventListener('click', async () => {
     $('cancel').disabled = true;
     try { await api('/api/stop',{}); } catch (err) { setStatus(err.message,true); }
 });
-$('collect-form').addEventListener('submit', async event => {
-    event.preventDefault();
+$('collect-connect').addEventListener('click', async () => {
     jobMode = 'collect';
     busy = true;
+    renderCollection({phase:'checking',missing_nodes:null,session:null});
     buttons();
     setStatus('');
-    renderCollection({phase:'opening',missing_nodes:null,session:null});
     try {
-        await api('/api/collect',{duration:$('collect-duration').valueAsNumber});
+        await api('/api/collect/connect',{});
     } catch (err) {
         busy = false;
         buttons();
         renderCollection({phase:'failed',missing_nodes:null,session:null});
+        setStatus(err.message,true);
+    }
+});
+$('collect-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if ($('collect-start').disabled) return;
+    $('collect-start').disabled = true;
+    try {
+        await api('/api/collect',{duration:$('collect-duration').valueAsNumber});
+    } catch (err) {
+        buttons();
         setStatus(err.message,true);
     }
 });
