@@ -112,6 +112,49 @@ class GroupedBatchSampler(Sampler[list[int]]):
         return sum(math.ceil(len(group) / self.batch_size) for group in self.groups)
 
 
+class MixedBatchSampler(Sampler[list[int]]):
+    """Shuffle complete windows across sequences; retain the final partial batch."""
+
+    def __init__(self, size: int, batch_size: int, shuffle: bool, seed: int = 0) -> None:
+        self.size, self.batch_size, self.shuffle, self.seed = size, batch_size, shuffle, seed
+        self.epoch = 0
+
+    def __iter__(self):
+        indices = list(range(self.size))
+        if self.shuffle:
+            random.Random(self.seed + self.epoch).shuffle(indices)
+        self.epoch += 1
+        for start in range(0, self.size, self.batch_size):
+            yield indices[start:start + self.batch_size]
+
+    def __len__(self) -> int:
+        return math.ceil(self.size / self.batch_size)
+
+
+class CachedWindowDataset(Dataset):
+    """Materialize the selected windows once, preserving their order and values."""
+
+    def __init__(self, source: SequenceWindowDataset) -> None:
+        self.by_sequence = source.by_sequence
+        self.records = source.records
+        self.sequences = source.sequences
+        self.tensors = None
+        for index in range(len(source)):
+            sample = source[index]
+            if self.tensors is None:
+                self.tensors = tuple(torch.empty((len(source), *value.shape), dtype=value.dtype) for value in sample)
+            for target, value in zip(self.tensors, sample):
+                target[index].copy_(value)
+        source.cache = None
+        source.cache_index = -1
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, index: int):
+        return tuple(value[index] for value in self.tensors)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("outputs/final_virtual_dataset/sequences"))
@@ -146,6 +189,8 @@ def add_augment_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--aug-noise-lowpass", action="store_true", help="Band-limit that noise to ~6 Hz")
     parser.add_argument("--aug-tissue-gain", type=float, default=0.0,
                         help="Soft-tissue slip: sensor turns by up to this fraction of the upper-arm motion")
+    parser.add_argument('--aug-wobble-max-deg',type=float,default=0.,
+                        help='Bounded smooth sensor wobble (0.4--1.5 Hz); gyro includes the added angular rate')
 
 
 def make_augment(args, input_mean, input_std):
@@ -154,7 +199,8 @@ def make_augment(args, input_mean, input_std):
     augment = RealismAugment(input_mean, input_std, yaw=args.aug_yaw, mount_deg=args.aug_mount_deg,
                              noise=args.aug_noise, chest_dropout=args.aug_chest_dropout, seed=args.seed,
                              rot_max_deg=args.aug_rot_max_deg, noise_frac=args.aug_noise_frac,
-                             tissue_gain=args.aug_tissue_gain, noise_lowpass=args.aug_noise_lowpass)
+                             tissue_gain=args.aug_tissue_gain, noise_lowpass=args.aug_noise_lowpass,
+                             wobble_max_deg=getattr(args,'aug_wobble_max_deg',0.))
     return augment if augment.enabled else None
 
 
@@ -288,11 +334,15 @@ def split_sequences(
     }
 
 
-def make_windows(sequences: list[SequenceInfo], window_size: int, boundary_trim: int) -> list[WindowRecord]:
+def make_windows(sequences: list[SequenceInfo], window_size: int, boundary_trim: int,
+                 stride: int | None = None) -> list[WindowRecord]:
+    stride = window_size if stride is None else stride
+    if stride <= 0 or window_size <= 0 or boundary_trim < 0:
+        raise ValueError("window size and stride must be positive; boundary trim non-negative")
     records = []
     for sequence_index, sequence in enumerate(sequences):
         stop = sequence.frame_count - boundary_trim - window_size + 1
-        for start in range(boundary_trim, stop, window_size):
+        for start in range(boundary_trim, stop, stride):
             records.append(WindowRecord(sequence_index, start))
     return records
 
@@ -305,6 +355,10 @@ def _sample_to_limit(records: list[WindowRecord], limit: int, rng: np.random.Gen
 
 
 def cap_split_windows(records: dict[str, list[WindowRecord]], target: int, seed: int) -> dict[str, list[WindowRecord]]:
+    if target < 0:
+        raise ValueError("target windows must be non-negative; 0 means unlimited")
+    if target == 0:
+        return records
     total = sum(len(value) for value in records.values())
     budget = min(total, target)
     if budget == total:
@@ -357,9 +411,15 @@ def fit_input_normalization(sequences: list[SequenceInfo]) -> tuple[np.ndarray, 
     return mean.astype(np.float32), np.maximum(np.sqrt(variance), 1e-3).astype(np.float32)
 
 
-def make_loader(dataset: SequenceWindowDataset, batch_size: int, shuffle: bool, seed: int) -> DataLoader:
-    sampler = GroupedBatchSampler(dataset.by_sequence, batch_size, shuffle=shuffle, seed=seed)
-    return DataLoader(dataset, batch_sampler=sampler, num_workers=0)
+def make_loader(dataset: SequenceWindowDataset, batch_size: int, shuffle: bool, seed: int,
+                batching: str = "grouped", pin_memory: bool = False) -> DataLoader:
+    if batching == "mixed":
+        sampler = MixedBatchSampler(len(dataset), batch_size, shuffle, seed)
+    elif batching == "grouped":
+        sampler = GroupedBatchSampler(dataset.by_sequence, batch_size, shuffle=shuffle, seed=seed)
+    else:
+        raise ValueError(f"Unknown batching mode: {batching}")
+    return DataLoader(dataset, batch_sampler=sampler, num_workers=0, pin_memory=pin_memory)
 
 
 def rotation_angles(predicted: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
@@ -369,13 +429,18 @@ def rotation_angles(predicted: torch.Tensor, target: torch.Tensor) -> torch.Tens
 
 
 @torch.no_grad()
-def evaluate(model, loader, device: torch.device) -> dict[str, float]:
+def evaluate(model, loader, device: torch.device, *, arm_direction: bool = False,
+             per_joint_rotation: bool = False) -> dict[str, float | dict[str, float]]:
     model.eval()
     sums = defaultdict(float)
     frame_joint_count = defaultdict(int)
     upper_indices = torch.tensor([16, 17, 18, 19, 20, 21], device=device)
     lower_indices = torch.tensor([1, 2, 4, 5, 7, 8, 10, 11], device=device)
-    for features, target_6d, target_positions, rest_offsets in loader:
+    arm_starts, arm_ends = [16, 18, 17, 19], [18, 20, 19, 21]
+    if per_joint_rotation:
+        joint_sums = torch.zeros(len(JOINT_NAMES), device=device, dtype=torch.float64)
+        total_frames = 0
+    for features, target_6d, target_positions, rest_offsets, *validity in loader:
         features = features.to(device)
         target_6d = target_6d.to(device)
         target_positions = target_positions.to(device)
@@ -385,15 +450,33 @@ def evaluate(model, loader, device: torch.device) -> dict[str, float]:
         predicted_positions = forward_kinematics(predicted_rotations, rest_offsets)
         errors_deg = torch.rad2deg(rotation_angles(predicted_rotations, target_rotations))
         position_errors = torch.linalg.vector_norm(predicted_positions - target_positions, dim=-1)
+        valid = validity[0].to(device) if validity else None
+        if valid is not None:
+            errors_deg = errors_deg[valid]
+            position_errors = position_errors[valid]
+        frames = errors_deg.numel() // errors_deg.shape[-1]
+        if per_joint_rotation:
+            joint_sums += errors_deg.reshape(-1, len(JOINT_NAMES)).sum(dim=0)
+            total_frames += frames
+        if arm_direction:
+            pred_bones = F.normalize(predicted_positions[..., arm_ends, :] - predicted_positions[..., arm_starts, :], dim=-1)
+            true_bones = F.normalize(target_positions[..., arm_ends, :] - target_positions[..., arm_starts, :], dim=-1)
+            angles = torch.rad2deg(torch.acos((pred_bones * true_bones).sum(-1).clamp(-1, 1)))
+            sums['arm_direction_deg'] += (angles if valid is None else angles[valid]).sum().item()
+            frame_joint_count['arm_direction_deg'] += frames * len(arm_starts)
         for name, indices in (("all", torch.arange(24, device=device)), ("upper", upper_indices), ("lower", lower_indices)):
             sums[f"{name}_rotation_deg"] += errors_deg.index_select(-1, indices).sum().item()
             sums[f"{name}_mpjpe_m"] += position_errors.index_select(-1, indices).sum().item()
-            frame_joint_count[name] += errors_deg.shape[0] * errors_deg.shape[1] * len(indices)
+            frame_joint_count[name] += frames * len(indices)
     result = {}
     for name in ("all", "upper", "lower"):
         count = max(frame_joint_count[name], 1)
         result[f"{name}_rotation_deg"] = sums[f"{name}_rotation_deg"] / count
         result[f"{name}_mpjpe_m"] = sums[f"{name}_mpjpe_m"] / count
+    if arm_direction:
+        result['arm_direction_deg'] = sums['arm_direction_deg'] / frame_joint_count['arm_direction_deg']
+    if per_joint_rotation:
+        result['per_joint_rotation_deg'] = dict(zip(JOINT_NAMES, (joint_sums / max(total_frames, 1)).tolist()))
     return result
 
 

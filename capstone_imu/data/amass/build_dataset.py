@@ -180,11 +180,15 @@ def process_motion(
     output_path: Path,
     model_cache: dict,
     source_group: str | None = None,
+    placement: str = "original",
 ) -> int:
     with np.load(motion_path, allow_pickle=False) as motion:
+        if "surface_model_type" in motion and str(motion["surface_model_type"]).lower() not in ("smplh", "smpl+h"):
+            raise ValueError(f"Expected SMPL+H, got {motion['surface_model_type']}")
         poses = np.asarray(motion["poses"], dtype=np.float32)
         translations = np.asarray(motion["trans"], dtype=np.float32)
-        original_rate = float(np.asarray(motion["mocap_framerate"]).reshape(()))
+        rate_key = "mocap_framerate" if "mocap_framerate" in motion else "mocap_frame_rate"
+        original_rate = float(np.asarray(motion[rate_key]).reshape(()))
         gender = _scalar_text(motion, "gender", "neutral").lower()
         source_betas = np.asarray(motion["betas"], dtype=np.float32).reshape(-1) if "betas" in motion else np.zeros(10, dtype=np.float32)
         rehab_values = {
@@ -255,6 +259,21 @@ def process_motion(
         global_rotations, original_rate, TARGET_RATE, target_frame_count
     )
 
+    if placement == "project":
+        from capstone_imu.data.amass.resynth_sensors import sensor_offsets, sensor_positions as placed_positions
+        offsets = sensor_offsets(rest_joints, placement)
+        sensor_positions_50hz = placed_positions(all_joint_positions_50hz, all_global_rotations_50hz, offsets).astype(np.float32)
+        placement_metadata = {
+            "sensor_offsets_body": offsets.astype(np.float32),
+            "sensor_locations": np.array(["left_upper_arm_outer", "left_forearm_outer", "left_wrist_outer",
+                                          "right_upper_arm_outer", "right_forearm_outer", "right_wrist_outer",
+                                          "front_abdomen", "front_chest"]),
+        }
+    elif placement != "original":
+        raise ValueError(f"Unsupported placement: {placement}")
+    else:
+        placement_metadata = {}
+
     accelerometer, gyroscope, imu_data = calculate_virtual_imu(
         sensor_positions_50hz, sensor_orientations_50hz, TARGET_RATE
     )
@@ -283,6 +302,8 @@ def process_motion(
         source_file=np.array(str(motion_path)),
         source_group=np.array(source_group or motion_path.parent.name),
         gender=np.array(gender),
+        sensor_placement=np.array(placement),
+        **placement_metadata,
         **rehab_values,
     )
     return target_frame_count
@@ -291,14 +312,15 @@ def process_motion(
 class AMASSVirtualDatasetBuilder:
     """Convert AMASS motions while reusing loaded SMPL models by gender."""
 
-    def __init__(self, output_dir: Path) -> None:
+    def __init__(self, output_dir: Path, placement: str = "original") -> None:
         self.output_dir = output_dir
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._model_cache: dict = {}
+        self.placement = placement
 
     def build_motion(self, motion_path: Path, output_name: str, source_group: str) -> tuple[Path, int]:
         output_path = self.output_dir / output_name
-        frame_count = process_motion(motion_path, output_path, self._model_cache, source_group)
+        frame_count = process_motion(motion_path, output_path, self._model_cache, source_group, self.placement)
         return output_path, frame_count
 
 
@@ -308,6 +330,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--candidate-csv", type=Path, default=Path("outputs/amass_upper_body_candidates.csv"))
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/amass_dataset_v1"))
     parser.add_argument("--limit", type=int, default=None, help="Optional motion-file limit for a small run")
+    parser.add_argument("--placement", choices=("original", "project"), default="original")
     parser.add_argument("--include-all", action="store_true", help="Use all valid candidates, not only recommended ones")
     parser.add_argument("--window-seconds", type=float, default=5.0)
     parser.add_argument("--boundary-trim", type=int, default=5)
@@ -338,7 +361,7 @@ def main() -> int:
         raise SystemExit("No eligible AMASS candidates; inspect the root, filters, and candidate CSV.")
 
     print(f"SMPL forward kinematics device: {SMPL_DEVICE}; batch size: {SMPL_BATCH_SIZE}")
-    builder = AMASSVirtualDatasetBuilder(args.output_dir)
+    builder = AMASSVirtualDatasetBuilder(args.output_dir, args.placement)
     index_rows = []
     total_frames = 0
     total_windows = 0

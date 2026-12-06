@@ -17,6 +17,8 @@ joints, so neither the AMASS archives nor the SMPL model are needed:
         --output outputs/amass_dataset_v2_realpos --placement random --seed 0
 
 --placement original reproduces the stored IMUs (used by --verify).
+--fix-lower-body fixes the pelvis in world space and holds the leg joints neutral
+while preserving the spine and arm rotations relative to their parents.
 """
 from __future__ import annotations
 
@@ -28,6 +30,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+
+from capstone_imu.data.amass.select_upper_body import LOWER_BODY_JOINTS
 
 # (sensor, joint whose global rotation is the sensor orientation, child joint that defines the segment)
 SEGMENTS = (
@@ -49,7 +53,9 @@ TRUNK_RANGES = {
 }
 NOMINAL_ARM = {"upper_arm": (0.5, 0.045, 0.0), "forearm": (0.5, 0.032, 0.0), "hand": (0.5, 0.022, 0.0)}
 NOMINAL_TRUNK = {"pelvis": (0.0, 0.0, -0.105), "chest": (0.0, -0.01, 0.095)}
-PLACEMENTS = ("random", "nominal", "original")
+PLACEMENTS = ("random", "nominal", "original", "project", "project_back_pelvis",
+              'project_back_pelvis_forearm_wrist')
+PROJECT_PLACEMENTS=('project','project_back_pelvis','project_back_pelvis_forearm_wrist')
 
 
 def segment_kind(sensor: str) -> str:
@@ -80,12 +86,28 @@ def sensor_offsets(rest_joints: np.ndarray, placement: str, rng: np.random.Gener
             bone = rest_joints[child] - rest_joints[joint]
             if placement == "original":
                 offsets[index] = bone if kind == "hand" else 0.5 * bone
+            elif placement in PROJECT_PLACEMENTS:
+                # Rest-pose superior surface becomes the outward-facing side
+                # when the arms are lowered; wrist sensor stays near the wrist.
+                fraction, radius = {"upper_arm": (0.2, 0.045), "forearm": (0.2, 0.032),
+                                    "hand": (0.0, 0.025)}[kind]
+                offsets[index] = arm_offset(bone, fraction, radius, 0.0)
+                if placement=='project_back_pelvis_forearm_wrist' and kind=='hand':
+                    # A bracelet proximal to the wrist follows the forearm, not the hand.
+                    forearm=rest_joints[joint]-rest_joints[joint-2]
+                    offsets[index]=forearm+arm_offset(forearm,0.,radius,0.)
             elif placement == "nominal":
                 offsets[index] = arm_offset(bone, *NOMINAL_ARM[kind])
             else:
                 (f0, f1), (r0, r1), max_angle = ARM_RANGES[kind]
                 offsets[index] = arm_offset(bone, rng.uniform(f0, f1), rng.uniform(r0, r1),
                                             rng.uniform(-max_angle, max_angle))
+        elif placement in PROJECT_PLACEMENTS:
+            # SMPL rest frame: +z is forward. Belly is in front of pelvis.
+            offsets[index] = (0.0, 0.06, 0.105) if kind == "pelvis" else (0.0, -0.01, 0.095)
+            if placement.startswith('project_back_pelvis') and kind == 'pelvis':
+                # 2026-11-17 wearer clarification: node 7 is on the BACK of the pelvis.
+                offsets[index,2] = -0.105
         elif placement == "nominal":
             offsets[index] = NOMINAL_TRUNK[kind]
         elif placement == "random":
@@ -93,9 +115,9 @@ def sensor_offsets(rest_joints: np.ndarray, placement: str, rng: np.random.Gener
     return offsets
 
 
-def sensor_positions(joints: np.ndarray, global_rotations: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+def sensor_positions(joints: np.ndarray, global_rotations: np.ndarray, offsets: np.ndarray,joint_indices=None) -> np.ndarray:
     """joints [T,24,3], global_rotations [T,24,3,3] (body -> world), offsets [8,3] -> [T,8,3]."""
-    index = [joint for _, joint, _ in SEGMENTS]
+    index = [joint for _, joint, _ in SEGMENTS] if joint_indices is None else joint_indices
     return joints[:, index] + np.einsum("tsij,sj->tsi", global_rotations[:, index], offsets)
 
 
@@ -118,9 +140,27 @@ def sequence_rng(seed: int, name: str) -> np.random.Generator:
     return np.random.default_rng([seed, int(hashlib.sha1(name.encode("utf-8")).hexdigest()[:12], 16)])
 
 
+def fix_lower_body(joints: np.ndarray, rotations: np.ndarray, local: np.ndarray,
+                   rest: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Freeze pelvis and legs while leaving relative upper-body motion intact."""
+    pelvis = joints[:, 0]
+    anchor_position, anchor_rotation = pelvis[0], rotations[0, 0]
+    to_anchor = anchor_rotation @ rotations[:, 0].swapaxes(-1, -2)
+    fixed_joints = anchor_position + np.einsum("tij,tkj->tki", to_anchor, joints - pelvis[:, None])
+    fixed_rotations = to_anchor[:, None] @ rotations
+    fixed_local = local.copy()
+
+    legs = list(LOWER_BODY_JOINTS)
+    fixed_joints[:, legs] = anchor_position + (rest[legs] - rest[0]) @ anchor_rotation.T
+    fixed_rotations[:, (0, *legs)] = anchor_rotation
+    fixed_local[:, 0] = anchor_rotation
+    fixed_local[:, legs] = np.eye(3)
+    return fixed_joints, fixed_rotations, fixed_local
+
+
 def resynthesize(source: Path, destination: Path | None, placement: str, seed: int,
-                 max_residual_mm: float = 10.0) -> dict:
-    from capstone_imu.data.amass.build_dataset import calculate_virtual_imu
+                 max_residual_mm: float = 10.0, *, lower_body_fixed: bool = False) -> dict:
+    from capstone_imu.data.amass.build_dataset import TARGET_JOINT_INDICES, calculate_virtual_imu
 
     with np.load(source, allow_pickle=False) as stored:
         data = {key: stored[key] for key in stored.files}
@@ -131,23 +171,50 @@ def resynthesize(source: Path, destination: Path | None, placement: str, seed: i
     if median_mm > max_residual_mm:
         raise ValueError(f"{source.name}: joints and rotations disagree ({median_mm:.1f} mm median); not re-synthesised")
     offsets = sensor_offsets(rest, placement, sequence_rng(seed, source.name) if placement == "random" else None)
-    positions = sensor_positions(joints, rotations, offsets).astype(np.float32)
+    indices=[joint for _,joint,_ in SEGMENTS]
+    sensor_rotations=data['sensor_orientations']
+    if placement=='project_back_pelvis_forearm_wrist':
+        indices[2]=18;indices[5]=19
+        sensor_rotations=rotations[:,indices].astype(np.float32)
+    if lower_body_fixed:
+        joints, rotations, local = fix_lower_body(joints, rotations, data['all_local_rotations'], rest)
+        sensor_rotations = rotations[:, indices].astype(np.float32)
+        data.update(
+            all_joint_positions=joints.astype(np.float32),
+            all_global_rotations=rotations.astype(np.float32),
+            all_local_rotations=local,
+            target_joint_positions=joints[:, TARGET_JOINT_INDICES].astype(np.float32),
+            target_joint_rotations=local[:, TARGET_JOINT_INDICES],
+            sensor_orientations=sensor_rotations,
+            sensor_joint_indices=np.array(indices, dtype=np.int64),
+            lower_body_fixed=np.array(True),
+        )
+    positions = sensor_positions(joints, rotations, offsets,indices).astype(np.float32)
     frame_rate = int(np.asarray(data["frame_rate"]).reshape(()))
-    accelerometer, gyroscope, imu_data = calculate_virtual_imu(positions, data["sensor_orientations"], frame_rate)
+    accelerometer, gyroscope, imu_data = calculate_virtual_imu(positions, sensor_rotations, frame_rate)
     report = {"file": source.name, "residual_median_mm": median_mm, "residual_p99_mm": p99_mm,
               "max_abs_change_acc": float(np.abs(accelerometer - data["accelerometer"]).max())}
     if destination is not None:
         data.update(imu_data=imu_data, accelerometer=accelerometer, gyroscope=gyroscope, sensor_positions=positions,
                     sensor_offsets_body=offsets.astype(np.float32), sensor_placement=np.array(placement),
                     placement_seed=np.array(seed))
+        if placement.startswith('project_back_pelvis'):
+            locations=np.asarray(data.get('sensor_locations',[s for s,_,_ in SEGMENTS])).astype('<U32')
+            locations[6]='posterior_pelvis';locations[7]='front_chest'
+            data['sensor_locations']=locations
+        if placement=='project_back_pelvis_forearm_wrist':
+            data['sensor_locations'][2]='left_distal_forearm';data['sensor_locations'][5]='right_distal_forearm'
+            data['sensor_orientations']=sensor_rotations
+            data['sensor_joint_indices']=np.array(indices,dtype=np.int64)
         np.savez_compressed(destination, **data)
     return report
 
 
 def _job(arguments):
-    source, destination, placement, seed = arguments
+    source, destination, placement, seed, lower_body_fixed = arguments
     try:
-        return resynthesize(Path(source), None if destination is None else Path(destination), placement, seed)
+        return resynthesize(Path(source), None if destination is None else Path(destination), placement, seed,
+                            lower_body_fixed=lower_body_fixed)
     except (ValueError, KeyError, OSError) as error:
         return {"file": Path(source).name, "error": str(error)}
 
@@ -160,8 +227,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit", type=int, default=0, help="only the first N sequences (smoke test)")
-    parser.add_argument("--verify", type=int, default=0,
-                        help="re-synthesise N sequences with the original placement and compare with the stored IMUs")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", type=int, default=0,
+                      help="re-synthesise N sequences with the original placement and compare with the stored IMUs")
+    mode.add_argument("--fix-lower-body", action="store_true",
+                      help="anchor pelvis position and orientation to the first frame and keep the legs neutral")
     return parser.parse_args()
 
 
@@ -171,7 +241,7 @@ def main() -> int:
     if not paths:
         raise SystemExit(f"No *_imu.npz in {args.input}")
     if args.verify:
-        reports = [_job((str(path), None, "original", 0)) for path in paths[:args.verify]]
+        reports = [_job((str(path), None, "original", 0, False)) for path in paths[:args.verify]]
         bad = [r for r in reports if "error" in r]
         worst = max((r["max_abs_change_acc"] for r in reports if "error" not in r), default=float("nan"))
         print(f"verify {len(reports)} sequences: max |acc - stored| = {worst:.2e} m/s2, errors {len(bad)}")
@@ -185,7 +255,7 @@ def main() -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     if args.limit:
         paths = paths[:args.limit]
-    jobs = [(str(path), str(args.output / path.name), args.placement, args.seed) for path in paths]
+    jobs = [(str(path), str(args.output / path.name), args.placement, args.seed, args.fix_lower_body) for path in paths]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         reports = list(pool.map(_job, jobs, chunksize=8))
     for other in args.input.iterdir():  # keep split lists, summaries, ... next to the sequences
@@ -195,6 +265,7 @@ def main() -> int:
     done = [r for r in reports if "error" not in r]
     manifest = {
         "source": str(args.input), "placement": args.placement, "seed": args.seed,
+        "fix_lower_body": args.fix_lower_body,
         "arm_ranges": ARM_RANGES, "trunk_ranges": TRUNK_RANGES, "nominal_arm": NOMINAL_ARM, "nominal_trunk": NOMINAL_TRUNK,
         "sequences": len(done), "failed": failed,
         "chain_residual_mm_median_of_medians": float(np.median([r["residual_median_mm"] for r in done])) if done else None,

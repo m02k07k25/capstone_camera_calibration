@@ -66,7 +66,7 @@ def main() -> int:
 
     from scipy.spatial.transform import Rotation
 
-    motion_paths = sorted(args.amass_root.rglob("*_poses.npz"))
+    motion_paths = sorted(set(args.amass_root.rglob("*_poses.npz")) | set(args.amass_root.rglob("*_stageii.npz")))
     if not motion_paths:
         raise SystemExit(f"No *_poses.npz files found under {args.amass_root}")
 
@@ -81,10 +81,13 @@ def main() -> int:
             with np.load(motion_path, allow_pickle=False) as motion:
                 if "poses" not in motion:
                     continue
+                if "surface_model_type" in motion and str(motion["surface_model_type"]).lower() not in ("smplh", "smpl+h"):
+                    raise ValueError(f"Expected SMPL+H, got {motion['surface_model_type']}")
                 poses = np.asarray(motion["poses"])
                 if poses.ndim != 2 or poses.shape[1] < 66 or len(poses) < 2:
                     continue
-                frame_rate = float(np.asarray(motion["mocap_framerate"]).reshape(()))
+                rate_key = "mocap_framerate" if "mocap_framerate" in motion else "mocap_frame_rate"
+                frame_rate = float(np.asarray(motion[rate_key]).reshape(()))
                 if not np.isfinite(frame_rate) or frame_rate <= 0:
                     continue
                 frame_count = len(poses)

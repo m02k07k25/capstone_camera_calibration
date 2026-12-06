@@ -34,6 +34,52 @@ def batch(B=3, T=20, seed=0):
 
 
 class AugmentTests(unittest.TestCase):
+    def test_composed_motion_slip_wobble_and_mount_keep_gyro_orientation_consistent(self):
+        from capstone_imu.training.augment import vee_rate
+        T=250;t=np.arange(T)/50
+        R=torch.tensor(Rotation.from_euler('z',.5*t).as_matrix(),dtype=torch.float32).reshape(1,T,1,3,3).expand(1,T,8,3,3)
+        force=torch.einsum('btsji,j->btsi',R,torch.tensor([0.,0.,9.80665]))
+        gyro=torch.zeros(1,T,8,3);gyro[...,2]=.5
+        feats=torch.cat((force,gyro,matrix_to_rotation_6d(R)),dim=-1)
+        r=matrix_to_rotation_6d(torch.eye(3).expand(1,T,24,3,3));p=torch.zeros(1,T,24,3)
+        a=RealismAugment(self.mean,self.std,rot_max_deg=10.,wobble_max_deg=3.,tissue_gain=.15,seed=12)
+        x,_,_=a(self.norm(feats),r,p);f=self.denorm(x);measured=rotation_6d_to_matrix(f[...,6:12])
+        finite_rate=vee_rate(measured)[:,:-1]
+        midpoint=(f[:,:-1,:,3:6]+f[:,1:,:,3:6])/2
+        torch.testing.assert_close(finite_rate,midpoint,atol=.008,rtol=.04)
+
+    def test_smooth_wobble_preserves_world_force_and_has_consistent_gyro(self):
+        from capstone_imu.training.augment import vee_rate
+        B,T=2,250
+        identity=torch.eye(3).expand(B,T,8,3,3).clone()
+        force=torch.tensor((0.,0.,9.80665)).expand(B,T,8,3).clone()
+        feats=torch.cat((force,torch.zeros_like(force),matrix_to_rotation_6d(identity)),dim=-1)
+        target=matrix_to_rotation_6d(torch.eye(3).expand(B,T,24,3,3).clone())
+        pos=torch.zeros(B,T,24,3)
+        aug=RealismAugment(self.mean,self.std,wobble_max_deg=3.,seed=9)
+        x,r,p=aug(self.norm(feats),target,pos)
+        f=self.denorm(x);D=rotation_6d_to_matrix(f[...,6:12])
+        world_force=torch.einsum('btsij,btsj->btsi',D,f[...,:3])
+        torch.testing.assert_close(world_force,force,atol=3e-5,rtol=0)
+        angle=torch.acos(((D.diagonal(dim1=-2,dim2=-1).sum(-1)-1)/2).clamp(-1,1))
+        self.assertLessEqual(float(angle.max()),np.radians(3)+1e-5)
+        torch.testing.assert_close(D[:,0],identity[:,0],atol=1e-6,rtol=0)
+        # Midpoint finite-difference rate should match the analytic smooth slip rate.
+        measured=vee_rate(D)[:,:-1]
+        analytic=(f[:,:-1,:,3:6]+f[:,1:,:,3:6])/2
+        torch.testing.assert_close(measured,analytic,atol=6e-4,rtol=.03)
+        self.assertTrue(torch.equal(r,target) and torch.equal(p,pos))
+
+    def test_augmentation_generator_restores_next_batch_exactly(self):
+        feats,r,p,_=batch()
+        a=RealismAugment(self.mean,self.std,rot_max_deg=10,wobble_max_deg=3,noise=True,seed=4)
+        a(self.norm(feats),r,p);state=a.state_dict()
+        expected=a(self.norm(feats),r,p)
+        b=RealismAugment(self.mean,self.std,rot_max_deg=10,wobble_max_deg=3,noise=True,seed=999)
+        b.load_state_dict(state,torch.device('cpu'))
+        actual=b(self.norm(feats),r,p)
+        for x,y in zip(expected,actual):self.assertTrue(torch.equal(x,y))
+
     def setUp(self):
         self.mean = np.random.default_rng(1).normal(0, 1, 96).astype(np.float32)
         self.std = np.random.default_rng(2).uniform(0.5, 2, 96).astype(np.float32)

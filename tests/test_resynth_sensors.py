@@ -6,9 +6,10 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from capstone_imu.data.amass.build_dataset import PARENTS, calculate_virtual_imu
+from capstone_imu.data.amass.build_dataset import GRAVITY_WORLD, PARENTS, TARGET_JOINT_INDICES, calculate_virtual_imu
 from capstone_imu.data.amass.resynth_sensors import (ARM_RANGES, SEGMENTS, TRUNK_RANGES, resynthesize, sensor_offsets,
                                                      sequence_rng)
+from capstone_imu.data.amass.select_upper_body import LOWER_BODY_JOINTS
 from capstone_imu.real.smpl_template import SMPL_NEUTRAL_REST_JOINTS
 
 REST = SMPL_NEUTRAL_REST_JOINTS.astype(np.float64)
@@ -52,6 +53,39 @@ def random_motion(T=300, seed=0):
 
 
 class ResynthTests(unittest.TestCase):
+    def test_forearm_bracelet_does_not_measure_hand_only_rotation(self):
+        local=np.tile(np.eye(3),(300,24,1,1))
+        local[:,20]=Rotation.from_euler('x',.5*np.sin(np.arange(300)/20)).as_matrix()
+        data=sequence(local);source=self.save(data)
+        hand=self.dir/'hand_imu.npz';forearm=self.dir/'forearm_imu.npz'
+        resynthesize(source,hand,'project_back_pelvis',0)
+        resynthesize(source,forearm,'project_back_pelvis_forearm_wrist',0)
+        with np.load(hand) as h,np.load(forearm) as f:
+            self.assertGreater(float(np.abs(h['gyroscope'][:,2]).max()),.1)
+            self.assertLess(float(np.abs(f['gyroscope'][:,2]).max()),1e-5)
+            np.testing.assert_allclose(f['sensor_orientations'][:,2],data['all_global_rotations'][:,18])
+            np.testing.assert_array_equal(f['all_local_rotations'] if 'all_local_rotations' in f else f['target_joint_rotations'],
+                data['all_local_rotations'] if 'all_local_rotations' in data else data['target_joint_rotations'])
+
+    def test_back_pelvis_variant_keeps_arm_and_chest_positions(self):
+        old=sensor_offsets(REST,'project');new=sensor_offsets(REST,'project_back_pelvis')
+        np.testing.assert_array_equal(new[:6],old[:6])
+        np.testing.assert_array_equal(new[7],old[7])
+        np.testing.assert_array_equal(new[6,:2],old[6,:2])
+        self.assertAlmostEqual(new[6,2],-old[6,2])
+
+    def test_project_placement_matches_requested_body_locations(self):
+        offsets = sensor_offsets(REST, "project")
+        for left, right, fraction in ((0, 3, 0.2), (1, 4, 0.2), (2, 5, 0.0)):
+            for index in (left, right):
+                _, joint, child = SEGMENTS[index]
+                bone = REST[child] - REST[joint]
+                self.assertAlmostEqual(float(offsets[index] @ bone / (bone @ bone)), fraction)
+                self.assertGreater(offsets[index][1], 0.0)
+            self.assertLess(abs(float(offsets[left][1] - offsets[right][1])), 0.005)
+        self.assertGreater(offsets[6][2], 0.0)
+        self.assertGreater(offsets[7][2], 0.0)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
@@ -71,6 +105,42 @@ class ResynthTests(unittest.TestCase):
         with np.load(src) as a, np.load(dst) as b:
             np.testing.assert_allclose(b["imu_data"], a["imu_data"], atol=2e-3)
             np.testing.assert_allclose(b["sensor_positions"], a["sensor_positions"], atol=1e-5)
+
+    def test_fix_lower_body_regenerates_imus_and_preserves_relative_upper_motion(self):
+        local = random_motion().astype(np.float32)
+        t = np.arange(len(local)) / 50.0
+        local[:, 4] = Rotation.from_euler("x", .6 * np.sin(t)).as_matrix()
+        data = sequence(local)
+        data["all_local_rotations"] = local
+        data["all_joint_positions"][:, :, 0] += np.sin(t)[:, None]
+        source = self.save(data)
+        moving = self.dir / "moving_imu.npz"
+        fixed = self.dir / "fixed_imu.npz"
+        placement = "project_back_pelvis_forearm_wrist"
+        resynthesize(source, moving, placement, 0)
+        resynthesize(source, fixed, placement, 0, lower_body_fixed=True)
+
+        with np.load(moving) as a, np.load(fixed) as b:
+            anchored = [0, *LOWER_BODY_JOINTS]
+            upper = [joint for joint in range(24) if joint not in anchored]
+            joints = b["all_joint_positions"]
+            rotations = b["all_global_rotations"]
+            self.assertTrue(bool(b["lower_body_fixed"]))
+            self.assertGreater(float(np.abs(a["gyroscope"][:, 6]).max()), 0.1)
+            np.testing.assert_allclose(b["gyroscope"][:, 6], 0.0, atol=1e-6)
+            expected_acceleration = rotations[:, 0].swapaxes(-1, -2) @ -GRAVITY_WORLD
+            np.testing.assert_allclose(b["accelerometer"][:, 6], expected_acceleration, atol=1e-5)
+            np.testing.assert_allclose(joints[:, anchored] - joints[:1, anchored], 0.0, atol=1e-7)
+            np.testing.assert_allclose(rotations[:, anchored] - rotations[:1, anchored], 0.0, atol=1e-7)
+            np.testing.assert_array_equal(b["all_local_rotations"][:, upper], local[:, upper])
+            moving_joints = a["all_joint_positions"]
+            moving_relative = (moving_joints[:, upper] - moving_joints[:, :1]) @ a["all_global_rotations"][:, 0]
+            fixed_relative = (joints[:, upper] - joints[:, :1]) @ rotations[:, 0]
+            np.testing.assert_allclose(moving_relative, fixed_relative, atol=1e-6)
+            np.testing.assert_allclose(b["all_local_rotations"][:, LOWER_BODY_JOINTS] - np.eye(3), 0.0)
+            np.testing.assert_array_equal(b["sensor_orientations"], rotations[:, b["sensor_joint_indices"]])
+            np.testing.assert_array_equal(b["target_joint_positions"], joints[:, TARGET_JOINT_INDICES])
+            np.testing.assert_array_equal(b["target_joint_rotations"], b["all_local_rotations"][:, TARGET_JOINT_INDICES])
 
     def test_moving_a_sensor_changes_only_the_accelerometer(self):
         data = sequence(random_motion(seed=1))

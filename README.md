@@ -72,6 +72,22 @@ Chumpy는 구형 SMPL v1.1 PKL 파일을 읽기 위한 호환 패키지입니다
 
 ## AMASS 가상 IMU 데이터 생성
 
+실제 부착 위치를 반영하려면 `amass-build`에 `--placement project`를 지정합니다.
+양팔의 상완 센서는 어깨에서 팔꿈치 방향 20%, 전완 센서는 팔꿈치에서 손목 방향 20%,
+손목 센서는 손목 관절 부근의 바깥쪽에 둡니다. 나머지는 배와 가슴의 앞쪽입니다.
+출력 순서는 왼쪽 상완·전완·손목, 오른쪽 상완·전완·손목, 배, 가슴입니다.
+기존 모델과의 호환성을 위해 `sensor_names`에는 각각 `left_hand`, `right_hand`,
+`pelvis`라는 기존 이름이 남으며, 실제 위치는 `sensor_locations`에 별도 기록합니다.
+거리는 임시 추정치이며 센서 방향은 신체 분절 좌표계와 일치한다고 가정합니다.
+실제 부착 후 위치 및 축 보정이 필요합니다.
+
+```bash
+python -m capstone_imu amass-select --amass-root ../../data/amass_extracted
+python -m capstone_imu amass-build --amass-root ../../data/amass_extracted --placement project --output-dir outputs/amass_dataset_project
+```
+
+SOMA의 `*_stageii.npz`와 기존 `*_poses.npz`를 모두 읽습니다.
+
 먼저 AMASS 동작을 검색하고 학습 후보 목록을 만듭니다.
 
 ~~~powershell
@@ -173,6 +189,36 @@ TCN은 256채널, dilation `[1, 2, 4, 8, 16, 32]`의 팽창 합성곱 모델입�
 python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output outputs/models/imu_smpl24_tcn_rotations.pt --device cuda --channels 256 --epochs 80 --seed 42
 ~~~
 
+TCN은 `--optimizer sgd --momentum 0.9`로 SGD를 선택할 수 있습니다. 학습률 감소는
+`--lr-schedule cosine --min-learning-rate 1e-5`로 지정하며, 기본값은 기존과 같은
+AdamW 및 고정 학습률입니다. 중간·최종 체크포인트에 옵티마이저와 스케줄러 상태를 저장합니다.
+`--resume`은 미완료된 실행을 동일한 설정으로 재개합니다.
+
+TCN의 기본 배치는 `--batching mixed`로 서로 다른 동작 파일의 5초 구간을 섞어 채웁니다.
+구간 내부의 시간 순서와 사람별 train/validation/test 분할은 유지합니다.
+`--cache-windows`를 함께 쓰면 선택된 10,000개 구간을 RAM 약 3GB에 한 번 적재해
+에폭마다 NPZ 압축을 다시 풀지 않습니다. 과거 실험 재현에는 `--batching grouped`를 지정합니다.
+현재 7,000개 학습 구간 기준 grouped는 2,344회, mixed는 219회 업데이트하므로,
+같은 에폭 수를 같은 옵티마이저 업데이트 횟수로 해석하면 안 됩니다.
+
+TCN의 구간 수 상한 기본값은 이제 `--target-windows 0`(제한 없음)입니다.
+`--train-stride-seconds 2.5`를 지정하면 5초 학습 구간에만 50% 오버랩을 적용하며,
+검증·테스트는 비중첩으로 구성합니다. 사람별 분할을 먼저 고정한 뒤 각 분할 내부에서
+혼합 배치를 만들며, `--shuffle-eval`은 평가 구간도 고정 시드로 섞어 동작별 정렬을 없앱니다.
+각 5초 구간 내부의 프레임 순서는 바뀌지 않습니다.
+
+완료된 TCN을 추가 학습할 때는 `--extend-from <완료 체크포인트> --output <새 파일>`을
+사용합니다. `--epochs`는 누적 목표 에폭이며, `--lr-schedule none --learning-rate 0.001`처럼
+추가 구간의 고정 학습률을 지정합니다. 마지막 가중치·옵티마이저·난수·셔플 에폭 상태를
+이어받고 기존 학습 기록과 최적 모델을 보존합니다. 데이터·모델·옵티마이저 설정 변경은
+거부하며, 구간별 학습률 설정은 `training_phases`에 기록합니다.
+
+`imu_smpl24_tcn_orientation_fusion` 체크포인트는 학습된 TCN의 자세에 입력 센서의
+분절 방향을 반영하는 별도 추론 방법이며 기존 `predict` 명령으로 읽습니다.
+센서 방향이 공통 월드 좌표계에 있고 SMPL 분절 축으로 부착 보정되어 있다고 가정합니다.
+가상 데이터의 정확한 방향을 사용한 평균 회전 오차를 실측 IMU 또는 개별 관절의
+정확도로 해석하면 안 됩니다. 방법·평가·관절별 한계는 해당 실험의 보고서에 기록합니다.
+
 최종 체크포인트는 `outputs/models/imu_smpl24_rotations.pt`(BiLSTM)와 `outputs/models/imu_smpl24_tcn_rotations.pt`(TCN)입니다. AMASS 원본과 생성된 학습 NPZ는 라이선스 및 용량 때문에 저장소에 포함하지 않습니다.
 
 ### 실측 대비 증강 옵션 (선택)
@@ -196,5 +242,14 @@ python -m capstone_imu train --data-dir outputs/amass_dataset_v2_realpos --outpu
 - `--aug-noise-lowpass`: 위 노이즈를 실제·가상 신호처럼 약 6 Hz로 대역 제한
 - `--aug-tissue-gain`: 피부 위 센서 미끄러짐. 분절이 움직인 만큼 센서가 최대 값 비율로 덜/더 돌아감(상완 기준, 나머지 0.35배)
 - `resynth_sensors --placement random`: 상완 25~75 % 지점 바깥면, 전완 30~70 % 손등 쪽, 손등, 천골, 흉골에 시퀀스마다 무작위 배치
+
+하체를 고정한 가상데이터는 `resynth_sensors --fix-lower-body`로 별도 폴더에 생성합니다.
+각 동작의 첫 프레임에 골반 위치·방향을 고정하고 엉덩관절·무릎·발목·발을 SMPL 중립 자세로 둡니다.
+척추와 팔의 상대 회전은 유지하고, 변경된 자세에서 가속도·각속도·센서 방향과 라벨을 다시 계산합니다.
+
+~~~powershell
+python -m capstone_imu.data.amass.resynth_sensors --input outputs/amass_project_backpelvis_forearm_all `
+  --output outputs/amass_lower_body_fixed --placement project_back_pelvis_forearm_wrist --fix-lower-body
+~~~
 
 실측 데이터 파인튜닝은 `capstone_imu/real/README_ko.md`를 참고하세요.
