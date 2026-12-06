@@ -144,8 +144,9 @@ def align_motion_start(clip):
                     and np.isfinite(signal[[a-1, b]]).all()]
         if spans:
             first, last = complete[0] if complete else max(spans, key=lambda span: time[span[1]-1] - time[span[0]])
-            start = max(start, time[first] - .1)
-            end = min(end, time[last-1] + .1)
+            padding = .025 * (time[last-1] - time[first])
+            start = max(start, time[first] - padding)
+            end = min(end, time[last-1] + padding)
     relative = clip.times - clip.times[0]
     first = np.searchsorted(relative, start - 1e-9)
     last = np.searchsorted(relative, end + 1e-9, side='right')
@@ -237,7 +238,11 @@ def compare(expert: Clip, user: Clip):
         index = 2 * side + joint
         diff = wrist_distances[:, side] if is_wrist else b[:, index] - a[:, index]
         observed = np.flatnonzero(np.isfinite(diff))
-        row = dict(landmark=landmark, name=name, used_frames=len(observed))
+        cues = [None] * SAMPLE_COUNT
+        for frame in observed:
+            cues[frame] = correction_cue(joint, diff[frame], direction_errors[frame, side],
+                                         upper_delta[frame, side], wrist_delta[frame, side])
+        row = dict(landmark=landmark, name=name, used_frames=len(observed), cues=cues)
         if len(observed) >= MIN_COMPARABLE_SAMPLES:
             # P90 avoids selecting an isolated spike. The example is the actual
             # frame nearest this error, so the slider and cue agree.
@@ -253,8 +258,7 @@ def compare(expert: Clip, user: Clip):
             else:
                 row.update(expected=round(float(a[frame, index]),1), actual=round(float(b[frame, index]),1),
                            signed=round(float(diff[frame]),1))
-            row.update(correction_cue(joint, diff[frame], direction_errors[frame, side],
-                                      upper_delta[frame, side], wrist_delta[frame, side]))
+            row.update(cues[frame])
         if ep.shape[-1] == 3 and joint == 0:
             values = direction_errors[:, side]
             if np.isfinite(values).sum()>=MIN_COMPARABLE_SAMPLES:

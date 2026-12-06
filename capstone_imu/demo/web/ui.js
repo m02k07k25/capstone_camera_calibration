@@ -13,6 +13,7 @@ const modes = {
 let mode = 'imu', state = {clips:{}}, activeJoint = null;
 let busy = false, revision = -1, importRole = null, playbackFrame = null, beginTime;
 let sessionFolders = new Map();
+let feedbackArms = [];
 
 async function api(path, value) {
     const options = value === undefined ? {} :
@@ -88,6 +89,7 @@ function seek(value) {
     $('scrub').value = value;
     $('progress').textContent = Math.round(value/120*100)+'%';
     roles.forEach(draw);
+    renderArmFeedback(value);
 }
 
 function node(tag, content, className) {
@@ -97,17 +99,14 @@ function node(tag, content, className) {
     return child;
 }
 
-function armCue(landmark, direction) {
-    const canvas = node('canvas','','arm-cue');
-    canvas.width = 192;
-    canvas.height = 152;
-    canvas.setAttribute('aria-hidden','true');
+function drawArmCue(panel, cues) {
+    const {canvas, side} = panel;
     const ctx = canvas.getContext('2d');
-    ctx.scale(2,2);
+    ctx.setTransform(2,0,0,2,0,0);
+    ctx.clearRect(0,0,canvas.width/2,canvas.height/2);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    const side = landmark < 3 ? -1 : 1;
-    const joints = [[48,12],[48+side*9,35],[48+side*13,60]];
+    const joints = [[52,17],[52+side*9,50],[52+side*13,86]];
     ctx.strokeStyle = '#74869e';
     ctx.lineWidth = 4;
     ctx.beginPath();
@@ -115,29 +114,31 @@ function armCue(landmark, direction) {
     joints.slice(1).forEach(point => ctx.lineTo(...point));
     ctx.stroke();
     joints.forEach(([x,y], index) => {
-        ctx.fillStyle = index===landmark%3 ? '#05776a' : '#74869e';
+        const selected = panel.joints[index].row.landmark === activeJoint;
+        const cue = cues[index];
+        ctx.fillStyle = selected ? '#d15c37' : cue ? '#05776a' : '#a6b3c2';
         ctx.beginPath();
-        ctx.arc(x,y,index===landmark%3 ? 5 : 3,0,2*Math.PI);
+        ctx.arc(x,y,selected ? 6 : 4,0,2*Math.PI);
         ctx.fill();
+        if (cue && cue.direction !== 'hold') drawCorrection(ctx, x, y, side, cue.direction);
     });
-    if (direction==='hold') return canvas;
+}
 
+function drawCorrection(ctx, x, y, side, direction) {
     const elbow = direction==='bend' || direction==='extend';
-    const [x,y] = joints[landmark%3];
     let tail, head, control;
     if (elbow) {
-        tail = [x+side*13,y+25];
-        head = [x+side*27,y-4];
-        control = [x+side*31,y+24];
+        tail = [x+side*13,y+17];
+        head = [x+side*27,y-9];
+        control = [x+side*31,y+17];
         if (direction==='extend') [tail,head] = [head,tail];
     } else {
         const vectors = {left:[-1,0],right:[1,0],up:[0,-1],down:[0,1],
             forward:[side*.7,-.7],back:[-side*.7,.7]};
         const [dx,dy] = vectors[direction];
         const centerX = x+side*19;
-        const centerY = Math.max(17,Math.min(58,y));
-        tail = [centerX-dx*10,centerY-dy*10];
-        head = [centerX+dx*10,centerY+dy*10];
+        tail = [centerX-dx*10,y-dy*10];
+        head = [centerX+dx*10,y+dy*10];
         control = tail;
     }
     ctx.strokeStyle = '#05776a';
@@ -152,47 +153,64 @@ function armCue(landmark, direction) {
     ctx.lineTo(...head);
     ctx.lineTo(head[0]-7*Math.cos(angle+.48),head[1]-7*Math.sin(angle+.48));
     ctx.stroke();
-    return canvas;
+}
+
+function renderArmFeedback(frame) {
+    for (const panel of feedbackArms) {
+        const key = frame+'-'+activeJoint;
+        if (panel.lastFrame === key) continue;
+        panel.lastFrame = key;
+        const cues = panel.joints.map(joint => joint.row.cues[frame]);
+        drawArmCue(panel, cues);
+        panel.joints.forEach(({row, button, instruction}, index) => {
+            const text = cues[index]?.instruction || '이 장면의 자세 데이터 없음';
+            if (instruction.textContent !== text) instruction.textContent = text;
+            button.setAttribute('aria-pressed',String(row.landmark===activeJoint));
+        });
+    }
 }
 
 function feedback() {
     const container = $('feedback');
     container.replaceChildren();
+    feedbackArms = [];
     const result = state.result;
     $('feedback-empty').hidden = Boolean(result);
     $('feedback-empty').textContent = state.warning || '두 동작을 기록하면 관절별 차이를 볼 수 있습니다.';
     $('comparison-note').hidden = !result;
-    $('joint-detail').hidden = true;
     if (!result) return;
-    container.append(node('span','왼팔','arm-column'), node('span','오른팔','arm-column'));
-    result.rows.forEach(row => {
-        const kind = row.landmark % 3;
-        const card = node('button','','joint');
-        card.setAttribute('aria-pressed',String(row.landmark===activeJoint));
-        card.setAttribute('aria-label',row.name);
-        card.append(node('strong',jointLabels[kind]));
-        const usedPoints = '비교에 사용한 지점 '+row.used_frames+'/'+result.sample_count;
-        if (row.mean===undefined) {
-            card.append(node('small','비교에 필요한 자세 데이터 부족'));
-            card.disabled = true;
-            card.title = usedPoints;
-        } else {
-            const guidance = node('div','','arm-guidance');
-            guidance.append(armCue(row.landmark,row.direction),node('span',row.instruction,'cue'));
-            card.append(guidance);
-            card.setAttribute('aria-label',row.name+' · '+row.instruction);
-            card.title = row.instruction+' · '+usedPoints;
-            card.addEventListener('click', () => {
+    for (const [arm, side] of [['왼팔',-1],['오른팔',1]]) {
+        const panel = node('section','','arm-panel');
+        panel.append(node('h3',arm));
+        const content = node('div','','arm-panel-content');
+        const canvas = node('canvas','','arm-cue');
+        canvas.width = 208;
+        canvas.height = 208;
+        canvas.setAttribute('aria-hidden','true');
+        const list = node('div','','arm-joints');
+        const rows = result.rows.filter(row => (row.landmark < 3) === (side < 0));
+        const joints = rows.map(row => {
+            const button = node('button','','joint');
+            button.type = 'button';
+            button.setAttribute('aria-label',row.name);
+            button.title = '비교에 사용한 지점 '+row.used_frames+'/'+result.sample_count;
+            const instruction = node('span','','cue');
+            button.append(node('strong',jointLabels[row.landmark % 3]),instruction);
+            button.disabled = row.example_frame === undefined;
+            button.addEventListener('click', () => {
                 stopPlayback();
                 activeJoint = row.landmark;
                 seek(row.example_frame);
-                $('joint-detail').hidden = false;
-                $('joint-detail').textContent = row.name+' · '+row.instruction;
-                container.querySelectorAll('.joint').forEach(el => el.setAttribute('aria-pressed',String(el===card)));
             });
-        }
-        container.append(card);
-    });
+            list.append(button);
+            return {row, button, instruction};
+        });
+        content.append(canvas,list);
+        panel.append(content);
+        container.append(panel);
+        feedbackArms.push({canvas,side,joints});
+    }
+    renderArmFeedback(Number($('scrub').value));
 }
 
 function stopPlayback() {

@@ -59,16 +59,20 @@ h1 { font-size:clamp(27px,4vw,40px); line-height:1.2; letter-spacing:-.06em; }
 .comparison-note { color:var(--quiet); font-size:12px; }
 .feedback-empty { padding:13px 0 8px; font-size:13px; color:var(--quiet); }
 .feedback-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-.arm-column { padding:10px 11px 2px; font-size:13px; font-weight:750; color:var(--quiet); }
-.joint { border:1px solid var(--line); border-radius:11px; padding:11px; color:var(--ink); background:#f6f9fc; text-align:left; min-height:94px; display:flex; flex-direction:column; gap:5px; }
+.arm-panel { min-width:0; margin-top:10px; padding:12px; border:1px solid var(--line); border-radius:12px; background:#f6f9fc; }
+.arm-panel h3 { margin:0 0 6px; font-size:14px; }
+.arm-panel-content { display:grid; grid-template-columns:minmax(48px,1fr) minmax(0,1.5fr); gap:8px; align-items:center; }
+.arm-joints { display:grid; gap:5px; }
+.joint { min-width:0; border:1px solid transparent; border-radius:8px; padding:5px 6px; color:var(--ink); background:transparent; text-align:left; display:grid; gap:2px; }
 .joint:hover:enabled,.joint[aria-pressed=true] { border-color:#5a958d; background:var(--teal-soft); }
 .joint strong { font-size:13px; }
-.joint small { font-size:12px; color:var(--quiet); line-height:1.4; }
-.arm-guidance { display:flex; align-items:center; gap:8px; }
-.arm-cue { width:88px; max-width:48%; height:auto; }
-.arm-guidance .cue { color:#17564f; font-size:13px; font-weight:650; }
+.arm-cue { width:100%; max-width:142px; height:auto; justify-self:center; }
+.joint .cue { color:#17564f; font-size:12px; font-weight:650; }
 .comparison-note { margin-top:10px; }
-.joint-detail { margin-top:9px; background:#f3f7fa; padding:9px 10px; border-radius:8px; font-size:13px; }
+@media(max-width:520px) {
+  .arm-panel-content { grid-template-columns:1fr; }
+  .arm-cue { max-width:96px; }
+}
 dialog { width:min(440px,calc(100vw - 32px)); border:1px solid var(--line); border-radius:15px; padding:18px; box-shadow:0 18px 70px #10203c29; }
 dialog::backdrop { background:#10203c55; }
 .dialog-title { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }

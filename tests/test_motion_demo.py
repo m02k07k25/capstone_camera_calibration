@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -63,7 +64,33 @@ class MotionDemoTests(unittest.TestCase):
         self.assertNotIn('mean', rows[1])
         self.assertNotIn('mean', rows[2])
         self.assertLess(rows[2]['used_frames'], result['sample_count'])
+        self.assertIsNone(rows[2]['cues'][-1])
         self.assertEqual(rows[0]['mean'], 0.)
+
+    def test_uniformly_slower_motion_keeps_the_same_feedback(self):
+        times = np.linspace(0., 4., 201)
+        points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+        progress = np.clip((times - .4) / 3, 0., 1.)
+        theta = np.radians(110 * np.sin(np.pi * progress))
+        arm = np.stack((np.sin(theta), np.cos(theta), np.zeros(len(theta))), axis=1)
+        points[:, 1] = points[:, 0] + arm
+        points[:, 2] = points[:, 0] + 2 * arm
+        fast = Clip('stereo', 'same', 'fast', times, points, np.ones(points.shape[:2], dtype=bool))
+        slow = replace(fast, times=times * 2)
+        result = compare(align_motion_start(fast), align_motion_start(slow))
+        for row in result['rows']:
+            self.assertEqual(row['mean'], 0.)
+            self.assertEqual(row['used_frames'], result['sample_count'])
+            self.assertTrue(all(cue['direction'] == 'hold' for cue in row['cues']))
+
+    def test_guidance_uses_pose_at_each_progress_point(self):
+        expert = self.clip(self.pose)
+        user = self.clip(self.pose)
+        user.points[-20:, 2, 0] += .25
+        row = next(row for row in compare(expert, user)['rows'] if row['landmark'] == 2)
+        self.assertEqual(row['cues'][0]['direction'], 'hold')
+        self.assertEqual(row['cues'][-1]['direction'], 'right')
+        self.assertEqual(row['cues'][row['example_frame']]['direction'], row['direction'])
 
     def test_wrist_position_is_relative_to_torso_in_both_camera_modes(self):
         theta = np.radians(35)
