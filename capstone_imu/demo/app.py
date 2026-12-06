@@ -227,9 +227,20 @@ class Demo:
         item = clips['expert'].list_item if 'expert' in clips else None
         if 'user' in clips and clips['user'].list_item != item:
             del clips['user']
+        selected = clips
+        aligned = False
         if set(clips) == ROLES and clips['expert'].signature == clips['user'].signature:
-            clips = {role: align_motion_start(clip) for role, clip in clips.items()}
-        payload = {role:clip_payload(clip) for role,clip in clips.items()}
+            candidates = {role: align_motion_start(clip) for role, clip in clips.items()}
+            aligned = all(candidates[role] is not clips[role] for role in ROLES)
+            if aligned:
+                clips = candidates
+        payload = {}
+        for role, clip in clips.items():
+            payload[role] = clip_payload(clip)
+            timeline = selected[role].times
+            payload[role]['selected_duration_s'] = round(float(timeline[-1] - timeline[0]), 2)
+            payload[role]['selected_range_s'] = [round(float(timeline[0]), 2), round(float(timeline[-1]), 2)]
+            payload[role]['replay_range_s'] = [round(float(clip.times[0]), 2), round(float(clip.times[-1]), 2)]
         result, warning = None, None
         if set(clips)==ROLES:
             try:
@@ -237,7 +248,7 @@ class Demo:
             except ValueError as error:
                 warning = str(error)
         return dict(clips=payload, result=result, warning=warning, experts=self.expert_recordings(mode),
-                    active_list=self.active_list(mode, item))
+                    active_list=self.active_list(mode, item), aligned=aligned)
 
     def save_settings(self, data):
         changed = validate_settings(data)

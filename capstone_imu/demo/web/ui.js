@@ -196,6 +196,8 @@ function feedback() {
     $('feedback-empty').textContent = state.warning || '두 동작을 기록하면 관절별 차이를 볼 수 있습니다.';
     $('comparison-note').hidden = !result;
     if (!result) return;
+    $('comparison-note').textContent = (state.aligned ? '동작 시작을 맞춘 비교 구간입니다.' : '불러온 구간의 같은 진행률을 비교합니다.')+
+        ' 관절을 누르면 차이가 컸던 장면으로 이동합니다.';
     for (const [arm, side] of [['왼팔',-1],['오른팔',1]]) {
         const panel = node('section','','arm-panel');
         panel.append(node('h3',arm));
@@ -293,9 +295,12 @@ async function refresh(autoplay = true) {
     roles.forEach(role => {
         const clip = state.clips[role];
         const info = $(role+'-info');
-        info.textContent = clip ? [clip.saved_name, clip.duration_s.toFixed(1)+'초 구간'].filter(Boolean).join(' · ') :
+        const length = clip ? '불러온 '+clip.selected_duration_s.toFixed(1)+'초' : '';
+        info.textContent = clip ? [length, state.aligned ? '비교 '+clip.duration_s.toFixed(1)+'초' : '', clip.saved_name].filter(Boolean).join(' · ') :
             (role==='expert' ? '기준 동작' : '따라 한 동작');
-        info.title = clip?.saved_name || '';
+        const range = values => values.map(value => value.toFixed(1)).join('–')+'초';
+        info.title = clip ? [clip.saved_name, '불러온 구간 '+range(clip.selected_range_s),
+            state.aligned ? '비교 구간 '+range(clip.replay_range_s) : ''].filter(Boolean).join(' · ') : '';
     });
     activeJoint = null;
     stopPlayback(); seek(0); feedback(); buttons();

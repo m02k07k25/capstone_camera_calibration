@@ -81,6 +81,33 @@ class MotionDemoTests(unittest.TestCase):
         self.assertLess(aligned_error, initial_error / 3)
         self.assertEqual(expert.times[0], 0.)
 
+    def test_incomplete_motion_keeps_both_selected_intervals(self):
+        times = np.linspace(0., 8., 401)
+
+        def take(theta):
+            points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+            arm = np.stack((np.sin(theta), np.cos(theta), np.zeros(len(theta))), axis=1)
+            points[:, 1] = points[:, 0] + arm
+            points[:, 2] = points[:, 0] + 2*arm
+            return Clip('stereo', 'same', 'sample', times, points, np.ones(points.shape[:2], dtype=bool))
+
+        complete = take(np.radians(110*np.sin(np.pi*np.clip((times-1)/4,0,1))))
+        partial = take(np.radians(90*np.maximum(0,1-times/2.5)))
+        partial.valid[200:222] = False
+        self.assertIsNot(align_motion_start(complete), complete)
+        self.assertIs(align_motion_start(partial), partial)
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            demo = Demo(root/'demo', root/'sessions')
+            complete.save(demo.path('stereo','expert'))
+            partial.save(demo.path('stereo','user'))
+            state = demo.state('stereo')
+            self.assertFalse(state['aligned'])
+            for clip in state['clips'].values():
+                self.assertEqual(clip['duration_s'],8.)
+                self.assertEqual(clip['selected_range_s'],[0.,8.])
+            self.assertTrue(all(point is None for point in state['clips']['user']['frames'][61]))
+
     def test_missing_landmarks_do_not_score_as_a_detected_pose(self):
         reference = self.clip(self.pose)
         valid = reference.valid.copy()

@@ -120,13 +120,9 @@ def sample_clip(clip):
 
 
 def align_motion_start(clip):
-    """Select one observable arm movement for side-by-side playback."""
+    """Select a movement only when both of its boundaries are observable."""
     time, points, valid = sample_clip(clip)
     angles = angles_of(points, valid)
-    observed = np.flatnonzero(np.isfinite(angles).any(1))
-    if not len(observed):
-        return clip
-    start, end = time[observed[[0, -1]]]
     limits = []
     for column in angles.T:
         known = column[np.isfinite(column)]
@@ -134,23 +130,25 @@ def align_motion_start(clip):
     low, high = np.asarray(limits).T
     joint = np.argmax(high - low)
     excursion = high[joint] - low[joint]
-    if excursion >= 18.:
-        signal = angles[:, joint].copy()
-        known = np.flatnonzero(np.isfinite(signal))
-        # Bridge brief gaps only for finding interval edges. Playback and scores keep their masks.
-        for first, second in zip(known[:-1], known[1:]):
-            if second > first + 1 and time[second] - time[first] <= .25:
-                signal[first:second+1] = np.interp(time[first:second+1], time[[first, second]], signal[[first, second]])
-        active = signal > low[joint] + max(8., .15 * excursion)
-        spans = np.flatnonzero(np.diff(active, prepend=False, append=False)).reshape(-1, 2)
-        spans = [(a, b) for a, b in spans if time[b-1] - time[a] >= .8]
-        complete = [(a, b) for a, b in spans if a and b < len(time)
-                    and np.isfinite(signal[[a-1, b]]).all()]
-        if spans:
-            first, last = complete[0] if complete else max(spans, key=lambda span: time[span[1]-1] - time[span[0]])
-            padding = .025 * (time[last-1] - time[first])
-            start = max(start, time[first] - padding)
-            end = min(end, time[last-1] + padding)
+    if excursion < 18.:
+        return clip
+    original = angles[:, joint]
+    signal = original.copy()
+    known = np.flatnonzero(np.isfinite(signal))
+    # Bridge brief gaps only for finding interval edges. Playback and scores keep their masks.
+    for first, second in zip(known[:-1], known[1:]):
+        if second > first + 1 and time[second] - time[first] <= .25:
+            signal[first:second+1] = np.interp(time[first:second+1], time[[first, second]], signal[[first, second]])
+    active = signal > low[joint] + max(8., .15 * excursion)
+    spans = np.flatnonzero(np.diff(active, prepend=False, append=False)).reshape(-1, 2)
+    complete = next(((a, b) for a, b in spans if a and b < len(time)
+                     and time[b-1]-time[a] >= .8 and np.isfinite(original[[a-1,b]]).all()), None)
+    if complete is None:
+        return clip
+    first, last = complete
+    padding = .025 * (time[last-1] - time[first])
+    start = max(time[first-1], time[first] - padding)
+    end = min(time[last], time[last-1] + padding)
     relative = clip.times - clip.times[0]
     first = np.searchsorted(relative, start - 1e-9)
     last = np.searchsorted(relative, end + 1e-9, side='right')
