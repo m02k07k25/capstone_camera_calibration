@@ -24,7 +24,7 @@ from config.settings import load_config, write_json
 ASSETS = Path(__file__).with_name('web')
 MODES = {'imu', 'mono', 'stereo'}
 ROLES = {'expert', 'user'}
-EXPERT_ID = re.compile(r'[0-9a-f]{32}')
+RECORD_ID = re.compile(r'[0-9a-f]{32}')
 LEGACY_EXPERT_ID = '0' * 32
 STATIC_FILES = {
     '/': ('index.html','text/html; charset=utf-8'),
@@ -64,11 +64,35 @@ def validate_settings(data):
     return data
 
 
+def validate_interval(start, end):
+    if (any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            for value in (start, end)) or not 0 <= start < end <= 600 or not 1 <= end-start <= 25):
+        raise ValueError('세션의 1~25초 구간을 지정하세요.')
+
+
+def resolve_session(sessions, name):
+    if not isinstance(name, str):
+        raise ValueError('사용 가능한 세션을 선택하세요.')
+    session = sessions.get(name) or sessions.get(f'collected:{name}') or sessions.get(f'demo:{name}')
+    if session is not None:
+        return session
+    source, separator, relative = name.partition(':')
+    if separator:
+        # If a session moved folders, keep the reference when its name is unambiguous.
+        matches = [path for key, path in sessions.items()
+                   if key.startswith(f'{source}:') and path.name == PurePosixPath(relative).name]
+        if len(matches) == 1:
+            return matches[0]
+    raise ValueError('사용 가능한 세션을 선택하세요.')
+
+
 class Demo:
     def __init__(self, directory, sessions):
         self.directory = directory
         self.sessions = sessions
         directory.mkdir(parents=True,exist_ok=True)
+        self.list_directory = directory/'lists'
+        self.list_directory.mkdir(exist_ok=True)
         self.settings_path = directory/'settings.json'
         user_settings = json.loads(self.settings_path.read_text(encoding='utf-8')) if self.settings_path.exists() else {}
         self.settings = validate_settings({**defaults(),**user_settings})
@@ -86,14 +110,14 @@ class Demo:
     def expert_recordings(self, mode):
         recordings = []
         for path in self.expert_directory(mode).glob('*.npz'):
-            if EXPERT_ID.fullmatch(path.stem):
+            if RECORD_ID.fullmatch(path.stem):
                 with np.load(path, allow_pickle=False) as data:
                     name = json.loads(str(data['metadata']))['saved_name']
                 recordings.append(dict(id=path.stem, name=name, saved_at=path.stat().st_mtime))
         return sorted(recordings, key=lambda recording: recording['saved_at'], reverse=True)
 
     def select_expert(self, mode, recording_id):
-        if mode not in MODES or not isinstance(recording_id, str) or not EXPERT_ID.fullmatch(recording_id):
+        if mode not in MODES or not isinstance(recording_id, str) or not RECORD_ID.fullmatch(recording_id):
             raise ValueError('불러올 전문가 기록을 선택하세요.')
         with self.lock:
             if self.job['running']:
@@ -106,19 +130,24 @@ class Demo:
             self.job.update(message=f'「{clip.saved_name}」을 불러왔습니다.', error=None,
                             revision=self.job['revision']+1)
 
-    def save_expert(self, mode, clip, save_name):
+    def preserve_legacy_expert(self, mode):
         archive = self.expert_directory(mode)
-        archive.mkdir(parents=True, exist_ok=True)
         legacy = archive/f'{LEGACY_EXPERT_ID}.npz'
         active = self.path(mode, 'expert')
         if active.is_file() and not legacy.exists():
             previous = Clip.load(active)
-            if previous.saved_name is None:
+            if previous.saved_name is None and previous.list_item is None:
+                archive.mkdir(parents=True, exist_ok=True)
                 previous.saved_name = previous.label
                 previous.save(legacy)
+
+    def save_expert(self, mode, clip, save_name):
+        self.preserve_legacy_expert(mode)
+        archive = self.expert_directory(mode)
+        archive.mkdir(parents=True, exist_ok=True)
         clip.saved_name = save_name or clip.label
         clip.save(archive/f'{uuid4().hex}.npz')
-        clip.save(active)
+        clip.save(self.path(mode, 'expert'))
 
     def sessions_for(self, mode):
         files = {'imu':('imu_raw.csv',), 'mono':('camera_a.avi','camera_a_frames.csv'),
@@ -143,9 +172,60 @@ class Demo:
                                 folder_label='/'.join((root, *path.parent.parts))))
         return sorted(entries, key=lambda entry: entry['name'], reverse=True)
 
+    def list_path(self, mode, list_id):
+        if mode not in MODES or not isinstance(list_id, str) or not RECORD_ID.fullmatch(list_id):
+            raise ValueError('저장된 리스트를 선택하세요.')
+        return self.list_directory/mode/f'{list_id}.json'
+
+    def list_catalog(self, mode):
+        paths = (self.list_directory/mode).glob('*.json')
+        return [json.loads(path.read_text(encoding='utf-8'))
+                for path in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)
+                if RECORD_ID.fullmatch(path.stem)]
+
+    def save_list(self, mode, name, entries, list_id=None):
+        if mode not in MODES:
+            raise ValueError('입력 모드가 잘못되었습니다.')
+        if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 60
+                or any(ord(char) < 32 for char in name)):
+            raise ValueError('리스트 이름을 한 줄로 60자 이내로 입력하세요.')
+        if not isinstance(entries, list) or not entries:
+            raise ValueError('리스트에 세션 구간을 추가하세요.')
+        sessions = self.sessions_for(mode)
+        items = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError('세션 구간 형식이 잘못되었습니다.')
+            session, start, end = (entry.get(key) for key in ('session', 'start', 'end'))
+            validate_interval(start, end)
+            resolve_session(sessions, session)
+            items.append(dict(session=session, start=start, end=end))
+        with self.lock:
+            path = self.list_path(mode, uuid4().hex if list_id is None else list_id)
+            if list_id is not None and not path.is_file():
+                raise ValueError('기존 리스트를 찾을 수 없습니다.')
+            saved = dict(id=path.stem, name=name.strip(), entries=items)
+            write_json(path, saved)
+        return saved
+
+    def active_list(self, mode, item):
+        if item is None:
+            return None
+        path = self.list_path(mode, item['id'])
+        if not path.is_file():
+            return None
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        index = item['index']
+        if index < len(saved['entries']) and saved['entries'][index] == item['entry']:
+            return dict(id=saved['id'], name=saved['name'], index=index, count=len(saved['entries']))
+        return None
+
     def state(self, mode):
         files = {role:self.path(mode,role) for role in ROLES}
         clips = {role:Clip.load(path) for role,path in files.items() if path.is_file()}
+        item = clips['expert'].list_item if 'expert' in clips else None
+        if 'user' in clips and clips['user'].list_item != item:
+            del clips['user']
         if set(clips) == ROLES and clips['expert'].signature == clips['user'].signature:
             clips = {role: align_motion_start(clip) for role, clip in clips.items()}
         payload = {role:clip_payload(clip) for role,clip in clips.items()}
@@ -155,7 +235,8 @@ class Demo:
                 result = compare(clips['expert'],clips['user'])
             except ValueError as error:
                 warning = str(error)
-        return dict(clips=payload, result=result, warning=warning, experts=self.expert_recordings(mode))
+        return dict(clips=payload, result=result, warning=warning, experts=self.expert_recordings(mode),
+                    active_list=self.active_list(mode, item))
 
     def save_settings(self, data):
         changed = validate_settings(data)
@@ -165,8 +246,8 @@ class Demo:
             write_json(self.settings_path,changed)
             self.settings = changed
 
-    def begin(self, mode, role, source, name=None, start=None, end=None, save_name=None):
-        if mode not in MODES or role not in ROLES or source not in ('live','session'):
+    def begin(self, mode, role, source, name=None, start=None, end=None, save_name=None, list_id=None, item_index=None):
+        if mode not in MODES or role not in ROLES or source not in ('live','session','list'):
             raise ValueError('지원하지 않는 입력 모드 또는 기록 종류입니다.')
         if save_name is not None:
             if (role != 'expert' or not isinstance(save_name, str) or len(save_name) > 60
@@ -174,27 +255,36 @@ class Demo:
                 raise ValueError('전문가 기록 이름을 한 줄로 60자 이내로 입력하세요.')
             save_name = save_name.strip()
         session = None
-        if source=='session':
-            if not isinstance(name, str):
-                raise ValueError('사용 가능한 세션을 선택하세요.')
-            sessions = self.sessions_for(mode)
-            session = sessions.get(name) or sessions.get(f'collected:{name}') or sessions.get(f'demo:{name}')
-            if session is None:
-                raise ValueError('사용 가능한 세션을 선택하세요.')
-            if (not isinstance(start,(int,float)) or not isinstance(end,(int,float))
-                or not all(map(math.isfinite,(start,end))) or not 0<=start<end<=600 or not 1<=end-start<=25):
-                raise ValueError('세션의 1~25초 구간을 지정하세요.')
+        item = None
+        if source == 'list':
+            if role != 'expert' or type(item_index) is not int or item_index < 0:
+                raise ValueError('불러올 전문가 동작을 선택하세요.')
+            path = self.list_path(mode, list_id)
+            if not path.is_file():
+                raise ValueError('저장된 리스트를 찾을 수 없습니다.')
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            if item_index >= len(saved['entries']):
+                raise ValueError('불러올 전문가 동작을 선택하세요.')
+            entry = saved['entries'][item_index]
+            item = dict(id=list_id, index=item_index, entry=entry)
+            name, start, end = (entry[key] for key in ('session','start','end'))
+        if source != 'live':
+            validate_interval(start, end)
+            session = resolve_session(self.sessions_for(mode), name)
         with self.lock:
             if self.job['running']:
                 raise ValueError('다른 기록을 처리 중입니다.')
+            expert_path = self.path(mode, 'expert')
+            if role == 'user' and expert_path.is_file():
+                item = Clip.load(expert_path).list_item
             settings = deepcopy(self.settings)
             self.stop = threading.Event()
             self.job.update(running=True,message='기록을 준비 중입니다.',mode=mode,role=role,error=None,preview=None)
             self.worker = threading.Thread(target=self.run_take,
-                args=(mode,role,session,start,end,settings,save_name),daemon=True)
+                args=(mode,role,session,start,end,settings,save_name,item),daemon=True)
             self.worker.start()
 
-    def run_take(self, mode, role, session, start, end, settings, save_name=None):
+    def run_take(self, mode, role, session, start, end, settings, save_name=None, list_item=None):
         def status(message, preview=None):
             if self.stop.is_set():
                 raise InterruptedError('기록을 취소했습니다.')
@@ -213,9 +303,12 @@ class Demo:
             # Only commit after the complete take can be rendered.
             clip_payload(clip)
             status('기록을 저장 중입니다.')
-            if role == 'expert':
+            clip.list_item = list_item
+            if role == 'expert' and list_item is None:
                 self.save_expert(mode, clip, save_name)
             else:
+                if role == 'expert':
+                    self.preserve_legacy_expert(mode)
                 clip.save(self.path(mode, role))
         except Exception as exc:
             error = str(exc) or type(exc).__name__
@@ -269,6 +362,8 @@ class Handler(BaseHTTPRequestHandler):
                 output = app.state(mode)
             elif url.path=='/api/sessions':
                 output = app.session_catalog(mode)
+            elif url.path=='/api/lists':
+                output = app.list_catalog(mode)
             else:
                 self.respond({'error':'페이지를 찾을 수 없습니다.'},404)
                 return
@@ -297,6 +392,9 @@ class Handler(BaseHTTPRequestHandler):
                 app.select_expert(**data)
             elif self.path=='/api/settings':
                 app.save_settings(data)
+            elif self.path=='/api/save-list':
+                self.respond(app.save_list(**data))
+                return
             elif self.path=='/api/stop':
                 app.stop.set()
             else:

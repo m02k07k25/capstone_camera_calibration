@@ -15,6 +15,9 @@ let busy = false, revision = -1, importRole = null, playbackFrame = null, beginT
 let sessionFolders = new Map();
 let feedbackArms = [];
 let playbackRate = Number($('playback-rate').value);
+let savedLists = [], listSessions = new Map();
+let listDraft = {id:'', entries:[], dirty:false};
+let listSaving = false;
 
 async function api(path, value) {
     const options = value === undefined ? {} :
@@ -44,6 +47,11 @@ function buttons() {
     });
     $('expert-library').disabled = busy;
     $('play').disabled = $('scrub').disabled = $('playback-rate').disabled = busy || !state.clips.expert;
+    const active = state.active_list;
+    $('active-list').hidden = !active;
+    $('active-list-label').textContent = active ? active.name+' · '+(active.index+1)+'/'+active.count : '';
+    $('list-previous').disabled = busy || !active || active.index === 0;
+    $('list-next').disabled = busy || !active || active.index+1 >= active.count;
 }
 
 function draw(role) {
@@ -223,16 +231,16 @@ function stopPlayback() {
     $('play').setAttribute('aria-label','동작 재생');
 }
 
-function updateSessionOptions() {
-    const folder = sessionFolders.get($('session-folder').value);
-    const session = $('session');
+function updateSessionOptions(prefix = '') {
+    const folder = sessionFolders.get($(prefix+'session-folder').value);
+    const session = $(prefix+'session');
     session.replaceChildren(...(folder?.entries || []).map(entry => new Option(entry.name, entry.id)));
     if (!folder) session.add(new Option('사용 가능한 세션 없음', ''));
-    session.disabled = $('import-submit').disabled = !folder;
+    session.disabled = $(prefix ? 'list-add' : 'import-submit').disabled = !folder;
 }
 
-function showSessionFolders(entries) {
-    const folders = $('session-folder');
+function showSessionFolders(entries, prefix = '') {
+    const folders = $(prefix+'session-folder');
     const previous = folders.value;
     sessionFolders = new Map();
     for (const entry of entries) {
@@ -247,7 +255,7 @@ function showSessionFolders(entries) {
     if (sessionFolders.has(previous)) folders.value = previous;
     if (!entries.length) folders.add(new Option('사용 가능한 폴더 없음', ''));
     folders.disabled = !entries.length;
-    updateSessionOptions();
+    updateSessionOptions(prefix);
 }
 
 function playbackDurationMs() {
@@ -297,6 +305,61 @@ function showExpertLibrary(recordings) {
     }));
     library.value = '';
     $('expert-library-field').hidden = !recordings.length;
+}
+
+function updateListButtons() {
+    $('list-save').disabled = listSaving || !listDraft.entries.length || !$('list-name').value.trim();
+    $('list-load').disabled = listSaving || !listDraft.id || listDraft.dirty;
+}
+
+function showListEntries() {
+    $('list-items').replaceChildren(...listDraft.entries.map((entry, index) => {
+        const item = node('li','');
+        const row = node('div','','list-entry');
+        const session = listSessions.get(entry.session);
+        const name = session?.name || entry.session.split('/').at(-1).split(':').at(-1);
+        const title = node('span',name+' · '+entry.start+'–'+entry.end+'초');
+        title.title = (session?.folder_label || entry.session)+' / '+name;
+        const actions = node('div','','list-entry-actions');
+        for (const [text, label, offset] of [['↑','위로',-1],['↓','아래로',1],['삭제','제거',0]]) {
+            const button = node('button',text,'subtle');
+            button.type = 'button';
+            button.setAttribute('aria-label',(index+1)+'번 구간 '+label);
+            const next = index+offset;
+            button.disabled = next<0 || next>=listDraft.entries.length;
+            button.addEventListener('click', () => {
+                const [moved] = listDraft.entries.splice(index,1);
+                if (offset) listDraft.entries.splice(next,0,moved);
+                listDraft.dirty = true;
+                $('list-status').textContent = '';
+                showListEntries();
+            });
+            actions.append(button);
+        }
+        row.append(title,actions);
+        item.append(row);
+        return item;
+    }));
+    updateListButtons();
+}
+
+function editList(id) {
+    const saved = savedLists.find(item => item.id === id);
+    listDraft = {id:saved?.id || '', entries:[...(saved?.entries || [])], dirty:false};
+    $('list-name').value = saved?.name || '';
+    $('list-status').textContent = '';
+    showListEntries();
+}
+
+function showSavedLists(selected) {
+    $('list-picker').replaceChildren(new Option('새 리스트',''),
+        ...savedLists.map(item => new Option(item.name,item.id)));
+    $('list-picker').value = selected;
+    editList($('list-picker').value);
+}
+
+function loadListItem(id, index) {
+    launch({mode,role:'expert',source:'list',list_id:id,item_index:index});
 }
 
 async function launch(body) {
@@ -380,7 +443,70 @@ document.querySelectorAll('[data-import]').forEach(button => button.addEventList
     } catch (err) { setStatus(err.message,true); }
 }));
 $('close-import').addEventListener('click', () => $('import').close());
-$('session-folder').addEventListener('change', updateSessionOptions);
+$('session-folder').addEventListener('change', () => updateSessionOptions());
+$('list-session-folder').addEventListener('change', () => updateSessionOptions('list-'));
+$('open-lists').addEventListener('click', async () => {
+    const requested = mode;
+    try {
+        const [lists, sessions] = await Promise.all([api('/api/lists?mode='+mode),api('/api/sessions?mode='+mode)]);
+        if (requested !== mode || $('lists').open) return;
+        savedLists = lists;
+        listSessions = new Map(sessions.map(session => [session.id,session]));
+        showSessionFolders(sessions,'list-');
+        showSavedLists(state.active_list?.id || '');
+        $('lists').showModal();
+    } catch (err) { setStatus(err.message,true); }
+});
+$('close-lists').addEventListener('click', () => $('lists').close());
+$('list-picker').addEventListener('change', event => editList(event.target.value));
+$('list-name').addEventListener('input', () => {
+    listDraft.dirty = true;
+    $('list-status').textContent = '';
+    updateListButtons();
+});
+$('list-add').addEventListener('click', () => {
+    const session = $('list-session').value;
+    const start = $('list-start').valueAsNumber, end = $('list-end').valueAsNumber;
+    if (!session || !Number.isFinite(start) || !Number.isFinite(end) || start<0 || end>600 || end-start<1 || end-start>25) {
+        $('list-status').textContent = '세션을 선택하고 1~25초 길이의 구간을 입력하세요.';
+        return;
+    }
+    listDraft.entries.push({session,start,end});
+    listDraft.dirty = true;
+    $('list-status').textContent = '';
+    showListEntries();
+});
+$('list-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if ($('list-save').disabled) return;
+    const body = {mode,name:$('list-name').value.trim(),entries:listDraft.entries};
+    if (listDraft.id) body.list_id = listDraft.id;
+    listSaving = true;
+    $('lists').inert = true;
+    updateListButtons();
+    try {
+        const saved = await api('/api/save-list',body);
+        savedLists = [saved,...savedLists.filter(item => item.id !== saved.id)];
+        showSavedLists(saved.id);
+        $('list-status').textContent = '리스트를 저장했습니다.';
+    } catch (err) {
+        $('list-status').textContent = err.message;
+    } finally {
+        $('lists').inert = false;
+        listSaving = false;
+        updateListButtons();
+    }
+});
+$('list-load').addEventListener('click', () => {
+    $('lists').close();
+    loadListItem(listDraft.id,0);
+});
+for (const [button, offset] of [['list-previous',-1],['list-next',1]]) {
+    $(button).addEventListener('click', () => {
+        const active = state.active_list;
+        if (active) loadListItem(active.id,active.index+offset);
+    });
+}
 $('expert-library').addEventListener('change', async (event) => {
     const library = event.target;
     const recording_id = library.value;

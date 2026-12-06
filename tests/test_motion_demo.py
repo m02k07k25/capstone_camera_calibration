@@ -211,6 +211,50 @@ class MotionDemoTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 restarted.select_expert('stereo', '../stereo_expert')
 
+    def test_expert_list_reuses_relocated_sessions_and_remembers_the_active_item(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            demo = Demo(root/'demo', root/'sessions')
+            first = demo.sessions/'전에_있던_폴더'/'session_first'
+            second = demo.sessions/'session_second'
+            for folder in (first, second):
+                folder.mkdir(parents=True)
+                (folder/'session.json').touch()
+                (folder/'imu_raw.csv').touch()
+            entries = [
+                dict(session='collected:전에_있던_폴더/session_first', start=3, end=6),
+                dict(session='collected:session_second', start=7, end=11),
+            ]
+            saved = demo.save_list('imu', '어깨 두 동작', entries)
+            self.assertEqual(demo.list_catalog('imu'), [saved])
+            self.assertEqual(demo.list_catalog('mono'), [])
+            self.assertTrue((root/'demo'/'lists'/'imu'/f"{saved['id']}.json").is_file())
+            relocated = demo.sessions/'session_first'
+            first.rename(relocated)
+            self.clip(self.pose, 'imu').save(demo.path('imu', 'user'))
+
+            with patch('capstone_imu.demo.app.imu_clip', side_effect=lambda *_: self.clip(self.pose, 'imu')) as capture:
+                demo.begin('imu', 'expert', 'list', list_id=saved['id'], item_index=0)
+                demo.worker.join(5)
+                self.assertIsNone(demo.job['error'])
+                state = demo.state('imu')
+                self.assertEqual(capture.call_args.args[:3], (relocated, 3, 6))
+                self.assertEqual(state['active_list']['index'], 0)
+                self.assertNotIn('user', state['clips'])
+                self.assertEqual(state['experts'], [])
+
+                demo.begin('imu', 'user', 'session', name='session_second', start=3, end=6)
+                demo.worker.join(5)
+                self.assertIsNotNone(demo.state('imu')['result'])
+
+                demo.begin('imu', 'expert', 'list', list_id=saved['id'], item_index=1)
+                demo.worker.join(5)
+                self.assertIsNone(demo.job['error'])
+                self.assertEqual(capture.call_args.args[:3], (second, 7, 11))
+                state = Demo(root/'demo', root/'sessions').state('imu')
+                self.assertEqual(state['active_list']['index'], 1)
+                self.assertNotIn('user', state['clips'])
+
 
 if __name__ == '__main__':
     unittest.main()

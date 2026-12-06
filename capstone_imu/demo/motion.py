@@ -29,9 +29,12 @@ class Clip:
     valid: np.ndarray
     local_rotations: np.ndarray | None = None
     saved_name: str | None = None
+    list_item: dict | None = None
 
     def save(self, path: Path) -> None:
         metadata = dict(mode=self.mode, signature=self.signature, label=self.label, saved_name=self.saved_name)
+        if self.list_item is not None:
+            metadata['list_item'] = self.list_item
         fields = dict(metadata=json.dumps(metadata, ensure_ascii=False),
                       times=self.times, points=self.points, valid=self.valid)
         if self.local_rotations is not None:
