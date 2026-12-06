@@ -1,0 +1,182 @@
+{
+  "model": "outputs/models/imu_fixed_demo_real42_60hz.pt",
+  "sha256": "628d68efc7a66049d4bb5029a65ed9803c459a9835a384ba1a628dda510ee945",
+  "sample_rate": 60,
+  "test_sessions": [
+    "session_20261116T100521_044328Z",
+    "session_20261116T102227_770947Z",
+    "session_20261116T102638_350322Z",
+    "session_20261116T103725_840853Z",
+    "session_20261116T104841_712973Z",
+    "session_20261116T110332_226546Z",
+    "session_20261116T110603_154492Z"
+  ],
+  "windows": 80,
+  "removed_node_ids": {
+    "all": [],
+    "no_chest": [
+      8
+    ],
+    "no_pelvis": [
+      7
+    ],
+    "no_trunk": [
+      7,
+      8
+    ],
+    "no_wrists": [
+      1,
+      4
+    ],
+    "no_elbows": [
+      2,
+      5
+    ],
+    "no_upper_arms": [
+      3,
+      6
+    ]
+  },
+  "results": {
+    "all": {
+      "arm_dir_deg": 4.058645716231005,
+      "arm_elev_deg": 2.424890034128916,
+      "elbow_angle_deg": 3.1720506653839458,
+      "per_bone_direction_deg": {
+        "left_upper_arm": 4.249598088259714,
+        "left_forearm": 3.854123766969673,
+        "right_upper_arm": 4.276410175764032,
+        "right_forearm": 3.854450833930598,
+        "shoulder_line": 4.090879613822599,
+        "hip_line": 3.538025400077902,
+        "torso": 1.8247273260532073
+      },
+      "valid_arm_frame_counts": [
+        15055,
+        12596,
+        17015,
+        16743
+      ]
+    },
+    "no_chest": {
+      "arm_dir_deg": 4.51263912862617,
+      "arm_elev_deg": 2.60621481983656,
+      "elbow_angle_deg": 3.1767382381129234,
+      "per_bone_direction_deg": {
+        "left_upper_arm": 4.7370933530181,
+        "left_forearm": 4.135310502838203,
+        "right_upper_arm": 4.25408072840141,
+        "right_forearm": 4.924071930246969,
+        "shoulder_line": 4.318722258661587,
+        "hip_line": 3.5186321883494664,
+        "torso": 5.723080476854139
+      },
+      "valid_arm_frame_counts": [
+        15055,
+        12596,
+        17015,
+        16743
+      ]
+    },
+    "no_pelvis": {
+      "arm_dir_deg": 4.021522532765023,
+      "arm_elev_deg": 2.4401160870555056,
+      "elbow_angle_deg": 3.218283559112746,
+      "per_bone_direction_deg": {
+        "left_upper_arm": 4.21313718189555,
+        "left_forearm": 3.7993471854904333,
+        "right_upper_arm": 4.208286231817514,
+        "right_forearm": 3.865319531856597,
+        "shoulder_line": 3.4968976872484188,
+        "hip_line": 2.440434802426573,
+        "torso": 1.8156988606793805
+      },
+      "valid_arm_frame_counts": [
+        15055,
+        12596,
+        17015,
+        16743
+      ]
+    },
+    "no_trunk": {
+      "arm_dir_deg": 4.468981374915142,
+      "arm_elev_deg": 2.663452900397825,
+      "elbow_angle_deg": 3.180683761815448,
+      "per_bone_direction_deg": {
+        "left_upper_arm": 4.770850890484889,
+        "left_forearm": 4.116825591953795,
+        "right_upper_arm": 4.25800144174258,
+        "right_forearm": 4.7302475754793045,
+        "shoulder_line": 3.8384460133338125,
+        "hip_line": 2.428572122277564,
+        "torso": 6.030959326044386
+      },
+      "valid_arm_frame_counts": [
+        15055,
+        12596,
+        17015,
+        16743
+      ]
+    },
+    "no_wrists": {
+      "arm_dir_deg": 13.521844533656996,
+      "arm_elev_deg": 9.098079225566824,
+      "elbow_angle_deg": 12.831639919189072,
+      "per_bone_direction_deg": {
+        "left_upper_arm": 7.901898767020923,
+        "left_forearm": 20.680509933709114,
+        "right_upper_arm": 6.330522930135174,
+        "right_forearm": 19.174446503762766,
+        "shoulder_line": 5.842713013046291,
+        "hip_line": 4.019423448066532,
+        "torso": 1.771565554212829
+      },
+      "valid_arm_frame_counts": [
+        15055,
+        12596,
+        17015,
+        16743
+      ]
+    },
+    "no_elbows": {
+      "arm_dir_deg": 18.409595048577597,
+      "arm_elev_deg": 13.99123853079913,
+      "elbow_angle_deg": 21.801071681792987,
+      "per_bone_direction_deg": {
+        "left_upper_arm": 7.841198677764862,
+        "left_forearm": 28.992019415885995,
+        "right_upper_arm": 7.040969135689098,
+        "right_forearm": 29.764192964970434,
+        "shoulder_line": 6.109567841611558,
+        "hip_line": 5.599068228717762,
+        "torso": 2.329058629860278
+      },
+      "valid_arm_frame_counts": [
+        15055,
+        12596,
+        17015,
+        16743
+      ]
+    },
+    "no_upper_arms": {
+      "arm_dir_deg": 14.915543422831304,
+      "arm_elev_deg": 9.731602170309028,
+      "elbow_angle_deg": 18.14838628129538,
+      "per_bone_direction_deg": {
+        "left_upper_arm": 18.06163598057124,
+        "left_forearm": 8.245733392545253,
+        "right_upper_arm": 22.354217785777255,
+        "right_forearm": 11.000586532431464,
+        "shoulder_line": 4.5330023091575615,
+        "hip_line": 5.210914709441092,
+        "torso": 1.8373192694367018
+      },
+      "valid_arm_frame_counts": [
+        15055,
+        12596,
+        17015,
+        16743
+      ]
+    }
+  }
+}

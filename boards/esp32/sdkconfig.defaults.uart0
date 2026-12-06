@@ -1,0 +1,10 @@
+# Alternative for boards connected through a USB-to-UART bridge.
+CONFIG_IDF_TARGET="esp32c3"
+# Custom UART is required: IDF 5.5 fixes the Default UART console at 115200.
+CONFIG_ESP_CONSOLE_UART_CUSTOM=y
+CONFIG_ESP_CONSOLE_UART_CUSTOM_NUM_0=y
+CONFIG_ESP_CONSOLE_UART_TX_GPIO=21
+CONFIG_ESP_CONSOLE_UART_RX_GPIO=20
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=921600
+# Keep UART clocking on APB so the high baud rate stays accurate.
+# CONFIG_PM_ENABLE is not set

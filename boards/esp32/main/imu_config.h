@@ -1,0 +1,19 @@
+#ifndef IMU_CONFIG_H
+#define IMU_CONFIG_H
+
+#ifndef ESPNOW_IMU_RATE_HZ
+#define ESPNOW_IMU_RATE_HZ 60
+#endif
+
+/* LSM6DSV16X CTRL1/CTRL2 ODR and FIFO_CTRL3 BDR use the same codes. */
+#if ESPNOW_IMU_RATE_HZ == 60
+#define IMU_ODR_REGISTER_VALUE 0x05
+#define IMU_FIFO_BDR_REGISTER_VALUE 0x55
+#elif ESPNOW_IMU_RATE_HZ == 120
+#define IMU_ODR_REGISTER_VALUE 0x06
+#define IMU_FIFO_BDR_REGISTER_VALUE 0x66
+#else
+#error "ESPNOW_IMU_RATE_HZ must be 60 or 120"
+#endif
+
+#endif

@@ -1,25 +1,28 @@
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-env/
-.env
-.pytest_cache/
+# ESP-IDF build output and local configuration
+build*/
+sdkconfig
+sdkconfig.old
+managed_components/
 
 # IDE and OS
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
+*.log
 
-# Local calibration data and generated results
-data/calibration/*
-!data/calibration/.gitkeep
+# Python environments and generated data
+__pycache__/
+.venv/
+models/weights/
+models/legacy/
 outputs/*
-!outputs/.gitkeep
-
-# Downloaded pretrained/licensed models must never enter the repository.
-models/
-*.pkl
-*.pickle
+!outputs/models/
+outputs/models/*
+!outputs/models/imu_fixed_demo_real42.pt
+!outputs/models/imu_fixed_demo_real42_60hz.pt
+!outputs/models/imu_fixed_demo_real42_60hz_results.json
+synthetic_rehab_motions/
+/data/
+tmp/
+*.npz

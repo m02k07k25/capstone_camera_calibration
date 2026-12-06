@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "cameras": {
+    "a": 2,
+    "b": 1,
+    "backend": "dshow",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30.0,
+    "codec": "MJPG",
+    "queue_frames": 16
+  },
+  "gateway": {
+    "port": "COM19",
+    "baud": 921600,
+    "sync_interval_seconds": 1.0,
+    "max_sync_rtt_ms": 100.0,
+    "warmup_timeout_seconds": 60.0,
+    "stale_seconds": 3.0
+  },
+  "nodes": {
+    "1": {
+      "mount": "left_hand"
+    },
+    "2": {
+      "mount": "left_forearm"
+    },
+    "3": {
+      "mount": "left_upper_arm"
+    },
+    "4": {
+      "mount": "right_hand"
+    },
+    "5": {
+      "mount": "right_forearm"
+    },
+    "6": {
+      "mount": "right_upper_arm"
+    },
+    "7": {
+      "mount": "pelvis"
+    },
+    "8": {
+      "mount": "chest"
+    }
+  },
+  "board": {
+    "cols": 7,
+    "rows": 5,
+    "square_size": 35.0,
+    "marker_size": 24.5,
+    "dictionary": "DICT_5X5_100"
+  },
+  "calibration": {
+    "directory": "../outputs/collection_calibration",
+    "min_views": 15,
+    "max_rms_px": 2.0,
+    "capture_interval_seconds": 4.0,
+    "stable_seconds": 1.0,
+    "stability_pixels": 10.0
+  },
+  "board_output_directory": "../camera/calibration/boards",
+  "output_directory": "../data/sessions"
+}

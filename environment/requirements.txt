@@ -1,0 +1,2 @@
+-r requirements-collect.txt
+ultralytics>=8.4
