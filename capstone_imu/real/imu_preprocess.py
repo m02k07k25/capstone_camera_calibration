@@ -46,17 +46,20 @@ def mahony(time_s: np.ndarray, gyro: np.ndarray, accel: np.ndarray, kp: float = 
     bias_hist = np.empty((n, 3))
     out[0] = rot.as_matrix()
     bias_hist[0] = bias
+    norms = np.linalg.norm(accel, axis=1)
+    use_gravity = np.abs(norms - GRAVITY) < gate * GRAVITY
+    up_sensor = np.zeros_like(accel, dtype=np.float64)
+    up_sensor[use_gravity] = accel[use_gravity] / norms[use_gravity, None]
+    steps = np.diff(time_s)
+    steps = np.where((steps <= 0) | (steps > .2), np.clip(steps, 1e-4, .2), steps)
     for i in range(1, n):
-        dt = time_s[i] - time_s[i - 1]
-        if dt <= 0 or dt > 0.2:
-            dt = float(np.clip(dt, 1e-4, 0.2))
+        dt = steps[i - 1]
         w = gyro[i - 1] - bias
-        a = accel[i]
-        norm = np.linalg.norm(a)
-        if abs(norm - GRAVITY) < gate * GRAVITY:
-            u = a / norm
-            v = rot.inv().apply([0.0, 0.0, 1.0])
-            e = np.cross(u, v)
+        if use_gravity[i]:
+            ux, uy, uz = up_sensor[i]
+            # The third row already maps world up into the previous sensor frame.
+            vx, vy, vz = out[i - 1, 2]
+            e = np.array((uy*vz - uz*vy, uz*vx - ux*vz, ux*vy - uy*vx))
             w = w + kp * e
             bias = bias - ki * e * dt
         rot = rot * Rotation.from_rotvec(w * dt)

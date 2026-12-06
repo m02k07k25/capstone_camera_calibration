@@ -174,10 +174,10 @@ function drawCorrection(ctx, x, y, side, direction) {
 
 function renderArmFeedback(frame) {
     for (const panel of feedbackArms) {
-        const key = frame+'-'+activeJoint;
-        if (panel.lastFrame === key) continue;
-        panel.lastFrame = key;
         const cues = panel.joints.map(joint => joint.row.cues[frame]);
+        const key = cues.map(cue => cue ? cue.direction+':'+cue.instruction : '').join('|')+'/'+activeJoint;
+        if (panel.lastCue === key) continue;
+        panel.lastCue = key;
         drawArmCue(panel, cues);
         panel.joints.forEach(({row, button, instruction}, index) => {
             const text = cues[index]?.instruction || '이 장면의 자세 데이터 없음';
@@ -271,7 +271,8 @@ function playbackDurationMs() {
 function play(timestamp) {
     const duration = playbackDurationMs();
     const progress = (Math.max(0,timestamp-beginTime)%duration)/duration;
-    seek(Math.round(progress*120));
+    const frame = Math.round(progress*120);
+    if (frame !== Number($('scrub').value)) seek(frame);
     playbackFrame = requestAnimationFrame(play);
 }
 
@@ -470,6 +471,8 @@ document.querySelectorAll('[data-import]').forEach(button => button.addEventList
     try {
         const sessions = await api('/api/sessions?mode='+mode);
         showSessionFolders(sessions);
+        $('start').value = $('start').defaultValue;
+        $('end').value = $('end').defaultValue;
         const savingExpert = importRole === 'expert';
         $('import-expert-name-label').hidden = !savingExpert;
         $('import-expert-name').disabled = !savingExpert;
@@ -489,6 +492,8 @@ $('open-lists').addEventListener('click', async () => {
         savedLists = lists;
         listSessions = new Map(sessions.map(session => [session.id,session]));
         showSessionFolders(sessions,'list-');
+        $('list-start').value = $('list-start').defaultValue;
+        $('list-end').value = $('list-end').defaultValue;
         showSavedLists(state.active_list?.id || '');
         $('lists').showModal();
     } catch (err) { setStatus(err.message,true); }

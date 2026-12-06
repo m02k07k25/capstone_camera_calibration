@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime
 from functools import lru_cache
@@ -35,7 +36,7 @@ PREAMBLE = 3.
 
 
 @lru_cache(maxsize=8)
-def file_digest(path, modified):
+def file_digest(path, revision):
     with open(path, 'rb') as file:
         digest = hashlib.sha256()
         for block in iter(lambda: file.read(1024**2), b''):
@@ -43,8 +44,13 @@ def file_digest(path, modified):
     return digest.hexdigest()
 
 
+def file_revision(path):
+    info = path.stat()
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def digest(path: Path) -> str:
-    return file_digest(str(path.resolve()), path.stat().st_mtime_ns)
+    return file_digest(str(path.resolve()), file_revision(path))
 
 
 @lru_cache(maxsize=2)
@@ -67,26 +73,36 @@ def configure_cpu():
     cv2.setNumThreads(2)
 
 
-def imu_clip(session, start, end, settings, status):
-    import torch
-    from capstone_imu.core.imu_smpl24 import forward_kinematics, rest_joints_to_offsets
-    from capstone_imu.inference.predictor import predict_sequence
+@lru_cache(maxsize=3)
+def prepared_imu_input(session, source_revision, calibration_path, calibration_revision):
+    """Keep preprocessed inputs for a few recent takes, keyed by raw/calibration revisions."""
     from capstone_imu.real.multisession_prepare import SMPL_AXES, MAPPING, load_imu_streams, prepare_imu_inputs
-    from capstone_imu.real.quality import contiguous_ranges
-    from capstone_imu.real.smpl_template import SMPL_NEUTRAL_REST_JOINTS
 
-    calibration_path = Path(settings['imu_calibration'])
     cal = json.loads(calibration_path.read_text(encoding='utf-8'))
     if cal['mapping']!=MAPPING or cal['sensor_joint_indices']!=[16,18,18,17,19,19,0,9]:
         raise ValueError('전완 끝에 1·4번 센서를 붙인 현재 모델의 IMU 보정 파일이 필요합니다.')
     mounts = {name:np.asarray(sensor['R_bone_to_sensor']) for name,sensor in cal['sensors'].items()}
     ups = {name:np.asarray(sensor['reference_up_sensor']) for name,sensor in cal['sensors'].items()}
     axes = {**SMPL_AXES,'left_hand':(18,20),'right_hand':(19,21)}
-    status('초기 차렷 자세와 IMU 신호를 보정 중입니다.')
     streams = load_imu_streams(session)
     q, features, _, coverage, *_ = prepare_imu_inputs(streams,mounts,ups,axes)
-    keep = (q>=max(PREAMBLE,start)) & (q<end)
-    q, features, valid = q[keep], features[keep], coverage[keep].all(1)
+    return q, features, coverage.all(axis=1)
+
+
+def imu_clip(session, start, end, settings, status):
+    import torch
+    from capstone_imu.core.imu_smpl24 import forward_kinematics, rest_joints_to_offsets
+    from capstone_imu.inference.predictor import predict_sequence
+    from capstone_imu.real.quality import contiguous_ranges
+    from capstone_imu.real.smpl_template import SMPL_NEUTRAL_REST_JOINTS
+
+    calibration_path = Path(settings['imu_calibration']).resolve()
+    calibration_revision = digest(calibration_path)
+    source_revision = tuple(file_revision(session/name) for name in ('session.json','imu_raw.csv'))
+    status('초기 차렷 자세와 IMU 신호를 보정 중입니다.')
+    q, features, valid = prepared_imu_input(session.resolve(), source_revision, calibration_path, calibration_revision)
+    keep = (q>=start) & (q<end)
+    q, features, valid = q[keep], features[keep], valid[keep]
     model_path = Path(settings['imu_model'])
     revision = digest(model_path)
     model, checkpoint = load_imu_model(str(model_path.resolve()),revision)
@@ -101,8 +117,13 @@ def imu_clip(session, start, end, settings, status):
         raise ValueError('선택 구간에 8개 IMU가 1초 이상 함께 수신된 부분이 없습니다.')
     offsets = rest_joints_to_offsets(torch.from_numpy(SMPL_NEUTRAL_REST_JOINTS))
     points = forward_kinematics(torch.from_numpy(rotations),offsets).numpy()[:,SMPL_DRAW]
-    return Clip('imu',revision+digest(calibration_path),session.name,q,points,
+    return Clip('imu',revision+calibration_revision,session.name,q,points,
                 np.repeat(observed[:,None],len(SMPL_DRAW),axis=1),rotations)
+
+
+@lru_cache(maxsize=3)
+def camera_pose_cache(session, mode, source_revision, model_revision):
+    return OrderedDict()
 
 
 def camera_clip(session, start, end, mode, settings, status, calibration_path=None):
@@ -137,28 +158,45 @@ def camera_clip(session, start, end, mode, settings, status, calibration_path=No
     if len(selected) < 9:
         raise ValueError('선택 구간에 카메라 프레임이 부족합니다. 두 카메라 모드에서는 동기화된 프레임이 필요합니다.')
     path = Path(settings['camera_model'])
-    revision = digest(path)
-    model = load_camera_model(str(path.resolve()),revision)
+    model_revision = digest(path)
+    revision = model_revision
+    if projection is not None:
+        revision += digest(calibration_path)+'-960-12'
+    cameras = 'ab' if stereo else 'a'
+    source_revision = tuple(file_revision(session/f'camera_{name}{suffix}') for name in cameras
+                            for suffix in ('.avi', '_frames.csv'))
+    cached = camera_pose_cache(session.resolve(), mode, source_revision, revision)
     readers, times, points, valid = [], [], [], []
+    model = None
     try:
-        for name in ('ab' if stereo else 'a'):
-            readers.append(VideoReader(session/f'camera_{name}.avi'))
         for index,(t,pair) in enumerate(selected):
-            images = [reader.frame(row['video_frame_index']) for reader,row in zip(readers,pair)]
-            if projection is not None and any(img.shape[1::-1]!=projection.image_size for img in images):
-                raise ValueError('카메라 영상 해상도가 스테레오 보정 파일과 다릅니다.')
-            results = model.predict(images, imgsz=960 if stereo else 640, conf=.35, max_det=2,
-                                    device='cpu',verbose=False)
-            payloads = [result_payload(result,image) for result,image in zip(results,images)]
-            if stereo:
-                reconstructed = triangulate_keypoints(*payloads,projection,.50,12.)
-                joints, confidence = reconstructed['points_3d'], reconstructed['valid']
+            key = tuple(row['video_frame_index'] for row in pair)
+            if key not in cached:
+                if model is None:
+                    model = load_camera_model(str(path.resolve()),model_revision)
+                    for name in cameras:
+                        readers.append(VideoReader(session/f'camera_{name}.avi'))
+                images = [reader.frame(frame) for reader,frame in zip(readers,key)]
+                if projection is not None and any(img.shape[1::-1]!=projection.image_size for img in images):
+                    raise ValueError('카메라 영상 해상도가 스테레오 보정 파일과 다릅니다.')
+                results = model.predict(images, imgsz=960 if stereo else 640, conf=.35, max_det=2,
+                                        device='cpu',verbose=False)
+                payloads = [result_payload(result,image) for result,image in zip(results,images)]
+                if stereo:
+                    reconstructed = triangulate_keypoints(*payloads,projection,.50,12.)
+                    joints, confidence = reconstructed['points_3d'], reconstructed['valid']
+                else:
+                    joints, scores = payload_to_arrays(payloads[0])
+                    confidence = (scores>=.50) & np.isfinite(joints).all(1)
+                cached[key] = (joints[COCO_DRAW], confidence[COCO_DRAW])
+                if len(cached) > 1024:
+                    cached.popitem(last=False)
             else:
-                joints, scores = payload_to_arrays(payloads[0])
-                confidence = (scores>=.50) & np.isfinite(joints).all(1)
+                cached.move_to_end(key)
+            pose, observed = cached[key]
             times.append(t)
-            points.append(joints[COCO_DRAW])
-            valid.append(confidence[COCO_DRAW])
+            points.append(pose)
+            valid.append(observed)
             if index%5==0 or index==len(selected)-1:
                 status(f'카메라 자세 계산 중 · {index+1}/{len(selected)} 프레임')
     finally:
@@ -167,8 +205,6 @@ def camera_clip(session, start, end, mode, settings, status, calibration_path=No
     valid = np.stack(valid)
     if not valid[:,[0,1,3,4]].all(1).any():
         raise ValueError('팔을 충분히 찾지 못했습니다. 상체와 양팔이 화면에 보이는 구간을 선택하세요.')
-    if projection is not None:
-        revision += digest(calibration_path)+'-960-12'
     return Clip(mode,revision,session.name,np.asarray(times),np.stack(points),valid)
 
 

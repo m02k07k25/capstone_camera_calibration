@@ -6,10 +6,12 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from capstone_imu.demo.motion import Clip, align_motion_start, clip_payload, compare
 from capstone_imu.demo.app import Demo
-from capstone_imu.real.session import index_session_folders
+from capstone_imu.real.imu_preprocess import mahony
+from capstone_imu.real.session import GRAVITY, index_session_folders
 
 
 class MotionDemoTests(unittest.TestCase):
@@ -24,6 +26,30 @@ class MotionDemoTests(unittest.TestCase):
     def setUp(self):
         self.pose = [[1,-1,0],[2,-1,0],[3,-1,0],[-1,-1,0],[-1,0,0],[-1,1,0],
                      [.5,0,0],[-.5,0,0],[0,-1.7,0]]
+
+    def test_mahony_fast_path_matches_the_sensor_frame_reference(self):
+        rng = np.random.default_rng(12)
+        times = np.arange(120) * .02
+        times[60:] += .3
+        gyro = rng.normal(0., .2, (len(times), 3))
+        accel = rng.normal(0., .1, (len(times), 3)) + [1., 2., 9.5]
+        accel[75:85] *= 1.5
+        bias = np.array([.01, .02, -.01])
+        output, biases = mahony(times, gyro, accel, bias0=bias)
+        initial_up = accel[times <= .5].mean(axis=0)
+        rotation = Rotation.align_vectors([[0.,0.,1.]], [initial_up/np.linalg.norm(initial_up)])[0]
+        for index, t in enumerate(times):
+            if index:
+                dt = min(t-times[index-1], .2)
+                omega = gyro[index-1] - bias
+                norm = np.linalg.norm(accel[index])
+                if abs(norm-GRAVITY) < .15*GRAVITY:
+                    error = np.cross(accel[index]/norm, rotation.inv().apply([0.,0.,1.]))
+                    omega += error
+                    bias -= .02*error*dt
+                rotation = rotation * Rotation.from_rotvec(omega*dt)
+            np.testing.assert_allclose(output[index], rotation.as_matrix(), atol=1e-12)
+            np.testing.assert_allclose(biases[index], bias, atol=1e-12)
 
     def test_same_elevation_can_have_different_arm_direction(self):
         reference = self.clip(self.pose)

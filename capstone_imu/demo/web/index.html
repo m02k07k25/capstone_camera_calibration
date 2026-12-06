@@ -89,8 +89,8 @@
       <div class="dialog-title"><h2 id="import-title">세션 불러오기</h2><button class="subtle" type="button" id="close-import" aria-label="닫기">✕</button></div>
       <label>폴더<select id="session-folder" required></select></label>
       <label>수집 세션<select id="session" required></select></label>
-      <div class="form-pair"><label>시작 (초)<input id="start" type="number" step=".1" min="0" value="3" required></label>
-        <label>끝 (초)<input id="end" type="number" step=".1" min="1" value="11" required></label></div>
+      <div class="form-pair"><label>시작 (초)<input id="start" type="number" step=".1" min="0" value="0" required></label>
+        <label>끝 (초)<input id="end" type="number" step=".1" min="1" value="8" required></label></div>
       <p class="form-note">동작 한 번에 해당하는 구간을 선택하세요.</p>
       <label id="import-expert-name-label" hidden>저장 이름<input id="import-expert-name" maxlength="60" placeholder="예: 어깨 들어 올리기" disabled></label>
       <button id="import-submit" class="primary" type="submit">가져오기</button>
@@ -104,8 +104,8 @@
       <ol id="list-items" class="list-items" aria-label="동작 순서"></ol>
       <label>폴더<select id="list-session-folder"></select></label>
       <label>수집 세션<select id="list-session"></select></label>
-      <div class="form-pair"><label>시작 (초)<input id="list-start" type="number" step=".1" min="0" value="3"></label>
-        <label>끝 (초)<input id="list-end" type="number" step=".1" min="1" value="11"></label></div>
+      <div class="form-pair"><label>시작 (초)<input id="list-start" type="number" step=".1" min="0" value="0"></label>
+        <label>끝 (초)<input id="list-end" type="number" step=".1" min="1" value="8"></label></div>
       <button class="subtle" type="button" id="list-add">구간 추가</button>
       <div class="list-actions">
         <button class="subtle" type="submit" id="list-save">리스트 저장</button>
