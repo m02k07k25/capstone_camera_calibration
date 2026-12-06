@@ -22,3 +22,6 @@ synthetic_rehab_motions/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# Overlays rendered on participant camera frames
+/docs/real_data/figures/overlay_camera_*.jpg
