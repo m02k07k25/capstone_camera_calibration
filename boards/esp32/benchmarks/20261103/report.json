@@ -14,7 +14,7 @@
       "port": "COM13",
       "chip": "ESP32-C3",
       "node_id": 6,
-      "mac": "A0:F2:62:DA:B2:94",
+      "mac": "NODE_06",
       "console": "USB Serial/JTAG"
     }
   },
@@ -117,7 +117,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 24.999996,
           "clock_residual_us": 12.5,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -44,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -157,7 +157,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 25.000002,
           "clock_residual_us": 12.7,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -44,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -256,7 +256,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 25.000001,
           "clock_residual_us": 10.8,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -49,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -338,7 +338,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 25.0,
           "clock_residual_us": 10.5,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -48,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -379,7 +379,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 25.0,
           "clock_residual_us": 10.2,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -48,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -461,7 +461,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 24.999999,
           "clock_residual_us": 12.1,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -46,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -502,7 +502,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 25.0,
           "clock_residual_us": 13.2,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -48,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -584,7 +584,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 25.000006,
           "clock_residual_us": 13.5,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -45,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -666,7 +666,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 22.170736,
           "clock_residual_us": 26.2,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -45,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"
@@ -707,7 +707,7 @@
           "sensor_clock_valid": 1,
           "tick_us": 22.170698,
           "clock_residual_us": 21.7,
-          "mac": "A0:F2:62:DA:B2:94",
+          "mac": "NODE_06",
           "rssi": -46,
           "id_conflicts_total": 0,
           "conflicting_mac": "00:00:00:00:00:00"

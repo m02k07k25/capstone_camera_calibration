@@ -26,3 +26,6 @@ synthetic_rehab_motions/
 /data/
 tmp/
 *.npz
+
+# Overlays rendered on participant camera frames
+/docs/real_data/figures/overlay_camera_*.jpg
