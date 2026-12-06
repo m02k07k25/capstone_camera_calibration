@@ -16,7 +16,7 @@ FEEDBACK = ((0, "왼쪽 어깨"), (3, "오른쪽 어깨"), (1, "왼쪽 팔꿈치
             (4, "오른쪽 팔꿈치"), (2, "왼쪽 손목"), (5, "오른쪽 손목"))
 SAMPLE_COUNT = 121
 MIN_COMPARABLE_SAMPLES = 25
-MAX_DISPLAY_GAP_S = .15
+MAX_DISPLAY_GAP_S = 2.
 
 
 @dataclass
@@ -160,7 +160,7 @@ def align_motion_start(clip):
                    local_rotations=rotations)
 
 
-def display_frames(clip, points, valid):
+def display_points(clip, points, valid):
     if clip.mode=='imu':
         points = points[..., [1, 2]].copy()
         points[..., 1] *= -1
@@ -173,29 +173,35 @@ def display_frames(clip, points, valid):
     observed = lengths[torso & (lengths>1e-6)]
     scale = float(np.median(observed)) if len(observed) else 1.
     center = np.median(anchor[torso],axis=0) if torso.any() else np.zeros(2)
-    points = (points-np.where(torso[:,None],anchor,center)[:,None])/scale
-    return [[point.round(4).tolist() if good else None for point,good in zip(frame,mask)]
-            for frame,mask in zip(points,valid)]
+    return (points-np.where(torso[:,None],anchor,center)[:,None])/scale
 
 
 def clip_payload(clip):
     times, points, valid = sample_clip(clip)
+    points = display_points(clip,points,valid)
     interpolated = np.zeros(len(times), dtype=bool)
-    if clip.mode == 'imu':
+    held = np.zeros(len(times), dtype=bool)
+    if clip.mode == 'imu' and valid.any():
+        # Fill gaps in the screen coordinates, after scaling the observed poses.
         blank = ~valid.any(axis=1)
         for first, last in np.flatnonzero(np.diff(blank, prepend=False, append=False)).reshape(-1, 2):
-            if first == 0 or last == len(times):
-                continue
-            span = times[last] - times[first-1]
-            if span <= MAX_DISPLAY_GAP_S:
-                # The sampled arrays here belong to the display, so comparison retains its original mask.
-                fraction = (times[first:last] - times[first-1]) / span
-                points[first:last] = points[first-1] + fraction[:, None, None] * (points[last] - points[first-1])
-                valid[first:last] = valid[first-1] & valid[last]
-                interpolated[first:last] = valid[first:last].any(axis=1)
+            if first > 0 and last < len(times):
+                span = times[last] - times[first-1]
+                common = valid[first-1] & valid[last]
+                if span <= MAX_DISPLAY_GAP_S and common.any():
+                    fraction = (times[first:last] - times[first-1]) / span
+                    points[first:last] = points[first-1] + fraction[:, None, None] * (points[last] - points[first-1])
+                    valid[first:last] = common
+                    interpolated[first:last] = True
+                    continue
+            anchor = first-1 if first else last
+            points[first:last] = points[anchor]
+            valid[first:last] = valid[anchor]
+            held[first:last] = True
+    frames = [[point.round(4).tolist() if good else None for point,good in zip(frame,mask)]
+              for frame,mask in zip(points,valid)]
     return dict(label=clip.label, saved_name=clip.saved_name, duration_s=round(float(times[-1]),2),
-                frames=display_frames(clip,points,valid),
-                interpolated_frames=interpolated.tolist(),
+                frames=frames, interpolated_frames=interpolated.tolist(), held_frames=held.tolist(),
                 local_rotations_saved=clip.local_rotations is not None)
 
 

@@ -121,26 +121,36 @@ class MotionDemoTests(unittest.TestCase):
         self.assertIsNone(rows[2]['cues'][-1])
         self.assertEqual(rows[0]['mean'], 0.)
 
-    def test_short_imu_gap_is_display_only_and_long_gap_stays_blank(self):
-        times = np.arange(121) / 50
+    def test_imu_replay_bridges_gaps_and_holds_valid_poses_without_scoring_them(self):
+        times = np.linspace(0., 8., 121)
         points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+        points[:,2,1] += times * .1
         valid = np.ones(points.shape[:2], dtype=bool)
         expert = Clip('imu', 'same', 'expert', times, points, valid)
         user_valid = valid.copy()
-        user_valid[0] = False
-        user_valid[30:35] = False
-        user_valid[60:70] = False
+        user_valid[:7] = False
+        user_valid[36:59] = False
+        user_valid[66:100] = False
+        user_valid[116:] = False
         user = replace(expert, label='user', valid=user_valid)
         payload = clip_payload(user)
-        self.assertTrue(all(payload['interpolated_frames'][30:35]))
-        self.assertTrue(all(payload['frames'][31]))
-        self.assertTrue(all(frame is None for frame in payload['frames'][0]))
-        self.assertTrue(all(frame is None for frame in payload['frames'][65]))
+        frames = payload['frames']
+        self.assertTrue(all(payload['interpolated_frames'][36:59]))
+        np.testing.assert_allclose(frames[47], (np.array(frames[35])+frames[59])/2, atol=1e-4)
+        for index, anchor in ((0,7), (80,65), (120,115)):
+            self.assertTrue(payload['held_frames'][index])
+            self.assertFalse(payload['interpolated_frames'][index])
+            self.assertEqual(frames[index], frames[anchor])
         result = compare(expert, user)
         for row in result['rows']:
-            self.assertIsNone(row['cues'][31])
-            self.assertEqual(row['used_frames'], 105)
-        self.assertFalse(user.valid[31].any())
+            for index in (0,47,80,120):
+                self.assertIsNone(row['cues'][index])
+            self.assertEqual(row['used_frames'], 52)
+        self.assertFalse(user.valid[[0,47,80,120]].any())
+
+        blank = clip_payload(replace(user, valid=np.zeros_like(valid)))
+        self.assertFalse(any(blank['held_frames']))
+        self.assertTrue(all(point is None for frame in blank['frames'] for point in frame))
 
     def test_uniformly_slower_motion_keeps_the_same_feedback(self):
         times = np.linspace(0., 4., 201)

@@ -99,9 +99,12 @@ function draw(role) {
     });
     const placeholder = $(role+'-empty');
     const interpolated = Boolean(clip?.interpolated_frames?.[index]);
-    placeholder.classList.toggle('gap-note', interpolated);
-    placeholder.hidden = !$(role+'-preview').hidden || Boolean(clip && frame.some(Boolean) && !interpolated);
-    placeholder.textContent = interpolated ? 'IMU 누락 · 보간 표시' : clip ? '이 구간의 자세를 측정하지 못했습니다.' :
+    const held = Boolean(clip?.held_frames?.[index]);
+    const gap = interpolated || held;
+    placeholder.classList.toggle('gap-note', gap);
+    placeholder.hidden = !$(role+'-preview').hidden || Boolean(clip && frame.some(Boolean) && !gap);
+    placeholder.textContent = interpolated ? 'IMU 누락 · 보간 표시' : held ? 'IMU 누락 · 유효 자세 유지' :
+        clip ? '이 구간의 자세를 측정하지 못했습니다.' :
         (role==='expert' ? '전문가 동작을 기록하세요.' : '전문가 동작을 따라 기록하세요.');
 }
 
