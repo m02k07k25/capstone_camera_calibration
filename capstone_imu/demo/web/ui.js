@@ -41,7 +41,7 @@ function buttons() {
         const role = button.dataset.live || button.dataset.import;
         button.disabled = busy || (role === 'user' && !state.clips.expert);
     });
-    $('expert-name').disabled = $('expert-library').disabled = busy;
+    $('expert-library').disabled = busy;
     $('play').disabled = $('scrub').disabled = busy || !state.clips.expert;
 }
 
@@ -296,7 +296,6 @@ async function refresh(autoplay = true) {
 }
 
 async function launch(body) {
-    if (body.role === 'expert') body.save_name = $('expert-name').value.trim();
     busy = true; buttons(); stopPlayback(); setStatus('기록을 준비 중입니다.');
     try {
         await api('/api/start',body);
@@ -349,13 +348,30 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
     setStatus('');
     try { await refresh(); } catch (err) { setStatus(err.message,true); }
 }));
-document.querySelectorAll('[data-live]').forEach(button => button.addEventListener('click', () =>
-    launch({mode,role:button.dataset.live,source:'live'})));
+document.querySelectorAll('[data-live]').forEach(button => button.addEventListener('click', () => {
+    if (button.dataset.live === 'expert') {
+        $('expert-name').value = '';
+        $('record-expert').showModal();
+    } else {
+        launch({mode,role:'user',source:'live'});
+    }
+}));
+$('close-record-expert').addEventListener('click', () => $('record-expert').close());
+$('record-expert-form').addEventListener('submit', event => {
+    event.preventDefault();
+    $('record-expert').close();
+    launch({mode,role:'expert',source:'live',save_name:$('expert-name').value.trim()});
+});
 document.querySelectorAll('[data-import]').forEach(button => button.addEventListener('click', async () => {
     importRole = button.dataset.import;
     try {
         const sessions = await api('/api/sessions?mode='+mode);
         showSessionFolders(sessions);
+        const savingExpert = importRole === 'expert';
+        $('import-expert-name-label').hidden = !savingExpert;
+        $('import-expert-name').disabled = !savingExpert;
+        $('import-expert-name').value = '';
+        $('import-submit').textContent = savingExpert ? '전문가 기록으로 저장' : '가져오기';
         $('import').showModal();
     } catch (err) { setStatus(err.message,true); }
 }));
@@ -375,8 +391,10 @@ $('expert-library').addEventListener('change', async (event) => {
 $('import-form').addEventListener('submit', (event) => {
     event.preventDefault();
     $('import').close();
-    launch({mode,role:importRole,source:'session',name:$('session').value,
-        start:Number($('start').value),end:Number($('end').value)});
+    const body = {mode,role:importRole,source:'session',name:$('session').value,
+        start:Number($('start').value),end:Number($('end').value)};
+    if (importRole === 'expert') body.save_name = $('import-expert-name').value.trim();
+    launch(body);
 });
 $('settings').addEventListener('click', event => {
     if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
