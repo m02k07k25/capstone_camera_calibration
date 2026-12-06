@@ -98,6 +98,32 @@ class AugmentTests(unittest.TestCase):
         self.assertGreater(float(sd.mean()), 0.01)
         self.assertLess(float(dx[..., 6:].abs().max()), 1e-5)  # orientation channels untouched
 
+    def test_tissue_slip_starts_at_zero_grows_with_motion_and_keeps_gravity_consistent(self):
+        feats, t6, pos, _ = batch(B=8, T=100)
+        still = feats.clone()
+        still[..., 3:6] = 0.0  # no segment motion -> no slip
+        aug = RealismAugment(self.mean, self.std, tissue_gain=0.3, seed=8)
+        f_still = self.denorm(aug(self.norm(still), t6, pos)[0])
+        torch.testing.assert_close(f_still[..., 6:12], still[..., 6:12], atol=1e-4, rtol=0)
+        f = self.denorm(RealismAugment(self.mean, self.std, tissue_gain=0.3, seed=8)(self.norm(feats), t6, pos)[0])
+        R_old, R_new = rotation_6d_to_matrix(feats[..., 6:12]), rotation_6d_to_matrix(f[..., 6:12])
+        D = R_old.transpose(-1, -2) @ R_new
+        angle = torch.rad2deg(torch.arccos(((D.diagonal(dim1=-2, dim2=-1).sum(-1) - 1) / 2).clamp(-1, 1)))
+        self.assertLess(float(angle[:, 0].max()), 0.5)                     # identity at the window start
+        self.assertGreater(float(angle[:, -1].mean()), float(angle[:, 5].mean()))
+        self.assertGreater(float(angle[:, -1, [0, 3]].mean()), float(angle[:, -1, [1, 4]].mean()))  # upper arms slip most
+        torch.testing.assert_close(f[..., :3], torch.einsum("btsji,j->btsi", R_new, torch.tensor((0.0, 0.0, 9.80665))),
+                                   atol=1e-3, rtol=0)
+
+    def test_lowpass_noise_is_band_limited_and_bounded(self):
+        feats, t6, pos, _ = batch(B=8, T=512)
+        aug = RealismAugment(self.mean, self.std, noise_frac=0.05, noise_lowpass=True, seed=9)
+        dx = (aug(self.norm(feats), t6, pos)[0] - self.norm(feats)).reshape(8, 512, 8, 12)[..., :6]
+        power = torch.fft.rfft(dx, dim=1).abs().pow(2).mean(dim=(0, 2, 3))
+        freqs = torch.fft.rfftfreq(512, d=1 / 50)
+        self.assertLess(float(power[freqs > 12].mean()), 0.1 * float(power[freqs < 4].mean()))
+        self.assertLessEqual(float(dx[:, 8:-8].std(dim=1).max()), 0.05 * 1.3)
+
     def test_chest_dropout_copies_pelvis(self):
         feats, t6, pos, _ = batch(B=64)
         aug = RealismAugment(self.mean, self.std, chest_dropout=0.5, seed=5)

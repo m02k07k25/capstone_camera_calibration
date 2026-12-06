@@ -9,6 +9,10 @@ Motivated by the 2026-11-05 real session:
              3-6 deg on the forearm, 10-16 deg constant offset on the upper arm; static sensor noise
              0.4-3 % of the virtual channel std): a fixed per-window rotation of at most rot_max_deg and
              white noise whose std is at most noise_frac of each channel's training std;
+  * tissue:  skin/soft-tissue slip that grows with the segment's own motion (upper arm on the deltoid
+             under-rotated ~30 % on 2026-11-05): the sensor turns by v(t) = integral of G w_bone dt with a
+             random gain matrix G per window (|G| up to tissue_gain on the upper arms, 0.35x elsewhere);
+  * noise_lowpass: band-limit the noise_frac noise to ~6 Hz like the real (and virtual) 6 Hz filtering;
   * chest:   the chest node was missing and was replaced by the pelvis at inference time.
 
 Works on normalised batches inside the trainer: features are de-normalised, augmented in
@@ -23,6 +27,25 @@ import torch
 from capstone_imu.core.imu_smpl24 import matrix_to_rotation_6d, rotation_6d_to_matrix
 
 PELVIS, CHEST = 6, 7
+DT = 1.0 / 50.0  # model contract: 50 Hz
+TISSUE_SCALE = (1.0, 0.35, 0.35, 1.0, 0.35, 0.35, 0.35, 0.35)  # upper arms slip most
+
+
+def band_limit(noise: torch.Tensor, taps: int = 9) -> torch.Tensor:
+    """Low-pass [B,T,S,C] noise along T with a unit-energy Hann FIR (~6 Hz at 50 Hz); keeps white-noise std."""
+    window = torch.hann_window(taps + 2, periodic=False, device=noise.device, dtype=noise.dtype)[1:-1]
+    window = window / torch.linalg.vector_norm(window)
+    B, T, S, C = noise.shape
+    x = noise.permute(0, 2, 3, 1).reshape(B * S * C, 1, T)
+    y = torch.nn.functional.conv1d(x, window.view(1, 1, -1), padding=taps // 2)
+    return y.view(B, S, C, T).permute(0, 3, 1, 2)
+
+
+def vee_rate(D: torch.Tensor) -> torch.Tensor:
+    """Angular velocity of a rotation sequence D [B,T,S,3,3] in its own frame (first-order, per 50 Hz step)."""
+    M = D[:, :-1].transpose(-1, -2) @ D[:, 1:]
+    w = torch.stack((M[..., 2, 1] - M[..., 1, 2], M[..., 0, 2] - M[..., 2, 0], M[..., 1, 0] - M[..., 0, 1]), -1) / (2 * DT)
+    return torch.cat((w, w[:, -1:]), dim=1)
 
 
 def yaw_matrix(angle: torch.Tensor) -> torch.Tensor:
@@ -45,22 +68,25 @@ def axis_angle_to_matrix(v: torch.Tensor) -> torch.Tensor:
 
 class RealismAugment:
     def __init__(self, input_mean, input_std, yaw: bool = False, mount_deg: float = 0.0, noise: bool = False,
-                 chest_dropout: float = 0.0, seed: int = 0, rot_max_deg: float = 0.0, noise_frac: float = 0.0) -> None:
+                 chest_dropout: float = 0.0, seed: int = 0, rot_max_deg: float = 0.0, noise_frac: float = 0.0,
+                 tissue_gain: float = 0.0, noise_lowpass: bool = False) -> None:
         self.mean = torch.as_tensor(input_mean, dtype=torch.float32).view(1, 1, 8, 12)
         self.std = torch.as_tensor(input_std, dtype=torch.float32).view(1, 1, 8, 12)
         self.yaw, self.mount_deg, self.noise, self.chest_dropout = yaw, mount_deg, noise, chest_dropout
         self.rot_max_deg, self.noise_frac = rot_max_deg, noise_frac
+        self.tissue_gain, self.noise_lowpass = tissue_gain, noise_lowpass
         self.generator = None
         self.seed = seed
 
     @property
     def enabled(self) -> bool:
         return (self.yaw or self.mount_deg > 0 or self.noise or self.chest_dropout > 0
-                or self.rot_max_deg > 0 or self.noise_frac > 0)
+                or self.rot_max_deg > 0 or self.noise_frac > 0 or self.tissue_gain > 0)
 
     def config(self) -> dict:
         return {"yaw": self.yaw, "mount_deg": self.mount_deg, "noise": self.noise, "chest_dropout": self.chest_dropout,
-                "rot_max_deg": self.rot_max_deg, "noise_frac": self.noise_frac}
+                "rot_max_deg": self.rot_max_deg, "noise_frac": self.noise_frac,
+                "tissue_gain": self.tissue_gain, "noise_lowpass": self.noise_lowpass}
 
     def _rand(self, *shape, device):
         if self.generator is None or self.generator.device != device:
@@ -83,6 +109,16 @@ class RealismAugment:
         x = features.view(B, T, 8, 12) * std + mean
         acc, gyro = x[..., 0:3].clone(), x[..., 3:6].clone()
         col0, col1 = x[..., 6:9].clone(), x[..., 9:12].clone()
+        if self.tissue_gain > 0:  # gyro is still the bone angular velocity here
+            scale = torch.tensor(TISSUE_SCALE, device=device).view(1, 8, 1, 1)
+            gain = self._rand(B, 8, 1, 1, device=device) * self.tissue_gain * scale
+            G = gain * self._randn(B, 8, 3, 3, device=device) / math.sqrt(3.0)
+            v = torch.cumsum(torch.einsum("bsij,btsj->btsi", G, gyro), dim=1) * DT
+            D = axis_angle_to_matrix(v - v[:, :1])                       # [B,T,8,3,3], identity at t0
+            R = torch.stack((col0, col1, torch.cross(col0, col1, dim=-1)), dim=-1) @ D
+            col0, col1 = R[..., 0], R[..., 1]
+            acc = torch.einsum("btsji,btsj->btsi", D, acc)
+            gyro = torch.einsum("btsji,btsj->btsi", D, gyro) + vee_rate(D)
         rotations = []
         if self.mount_deg > 0:
             rotations.append(axis_angle_to_matrix(self._randn(B, 8, 3, device=device) * math.radians(self.mount_deg)))
@@ -110,8 +146,11 @@ class RealismAugment:
             gyro = gyro + 0.01 * self._randn(B, T, 8, 3, device=device) + 0.005 * self._randn(B, 1, 8, 3, device=device)
         if self.noise_frac > 0:  # white noise, std = U(0, noise_frac) x the channel's training std
             level = self._rand(B, 1, 8, 1, device=device) * self.noise_frac
-            acc = acc + level * std[..., 0:3] * self._randn(B, T, 8, 3, device=device)
-            gyro = gyro + level * std[..., 3:6] * self._randn(B, T, 8, 3, device=device)
+            n_acc, n_gyro = self._randn(B, T, 8, 3, device=device), self._randn(B, T, 8, 3, device=device)
+            if self.noise_lowpass:
+                n_acc, n_gyro = band_limit(n_acc), band_limit(n_gyro)
+            acc = acc + level * std[..., 0:3] * n_acc
+            gyro = gyro + level * std[..., 3:6] * n_gyro
         x = torch.cat((acc, gyro, col0, col1), dim=-1)
         if self.chest_dropout > 0:
             drop = self._rand(B, device=device) < self.chest_dropout

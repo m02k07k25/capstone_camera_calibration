@@ -143,6 +143,9 @@ def add_augment_args(parser: argparse.ArgumentParser) -> None:
                         help="Fixed per-window sensor rotation, random axis, angle uniform in [0, value] (deg)")
     parser.add_argument("--aug-noise-frac", type=float, default=0.0,
                         help="Accel/gyro white noise with std up to this fraction of each channel's training std")
+    parser.add_argument("--aug-noise-lowpass", action="store_true", help="Band-limit that noise to ~6 Hz")
+    parser.add_argument("--aug-tissue-gain", type=float, default=0.0,
+                        help="Soft-tissue slip: sensor turns by up to this fraction of the upper-arm motion")
 
 
 def make_augment(args, input_mean, input_std):
@@ -150,7 +153,8 @@ def make_augment(args, input_mean, input_std):
 
     augment = RealismAugment(input_mean, input_std, yaw=args.aug_yaw, mount_deg=args.aug_mount_deg,
                              noise=args.aug_noise, chest_dropout=args.aug_chest_dropout, seed=args.seed,
-                             rot_max_deg=args.aug_rot_max_deg, noise_frac=args.aug_noise_frac)
+                             rot_max_deg=args.aug_rot_max_deg, noise_frac=args.aug_noise_frac,
+                             tissue_gain=args.aug_tissue_gain, noise_lowpass=args.aug_noise_lowpass)
     return augment if augment.enabled else None
 
 

@@ -180,8 +180,11 @@ python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output ou
 2026-11-05 실측 분석(`docs/real_data/report_20261105_ko.md`)에서 사전학습 모델이 월드 방위·센서 부착 오차에 민감했습니다. `train`/`train-tcn`에 아래 옵션을 켜면 학습 배치에만 증강을 적용합니다. 기본값은 모두 꺼져 있어 기존 결과와 동일합니다.
 
 ~~~powershell
-python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output outputs/models/imu_smpl24_tcn_aug.pt `
-  --aug-rot-max-deg 10 --aug-noise-frac 0.05 --aug-chest-dropout 0.3
+# 가상 센서를 실제 부착 위치로 옮겨 가속도만 다시 계산(AMASS 원본·SMPL 불필요, 라벨·방향·각속도는 그대로)
+python -m capstone_imu.data.amass.resynth_sensors --input outputs/amass_dataset_v1 `
+  --output outputs/amass_dataset_v2_realpos --placement random
+python -m capstone_imu train --data-dir outputs/amass_dataset_v2_realpos --output outputs/models/imu_smpl24_realpos.pt `
+  --aug-rot-max-deg 10 --aug-tissue-gain 0.15 --aug-noise-frac 0.1 --aug-noise-lowpass --aug-chest-dropout 0.3
 ~~~
 
 - `--aug-yaw`: 창마다 월드 yaw를 무작위 회전(루트 회전·관절 위치 라벨도 함께 회전)
@@ -190,5 +193,8 @@ python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output ou
 - `--aug-chest-dropout`: 가슴 센서를 골반 센서로 대체할 확률(가슴 노드 없이 수집할 때 대비)
 - `--aug-rot-max-deg`: 창·센서마다 고정된 회전(축 무작위, 각도 0~값 균등). 실측에서 카메라 대비 전완 3~6°, 상완 10~16°
 - `--aug-noise-frac`: 가속도·각속도 백색 노이즈, 표준편차가 채널 학습 표준편차의 0~값 배. 실측 정지 노이즈는 0.4~3%
+- `--aug-noise-lowpass`: 위 노이즈를 실제·가상 신호처럼 약 6 Hz로 대역 제한
+- `--aug-tissue-gain`: 피부 위 센서 미끄러짐. 분절이 움직인 만큼 센서가 최대 값 비율로 덜/더 돌아감(상완 기준, 나머지 0.35배)
+- `resynth_sensors --placement random`: 상완 25~75 % 지점 바깥면, 전완 30~70 % 손등 쪽, 손등, 천골, 흉골에 시퀀스마다 무작위 배치
 
 실측 데이터 파인튜닝은 `capstone_imu/real/README_ko.md`를 참고하세요.
