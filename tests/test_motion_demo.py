@@ -67,6 +67,27 @@ class MotionDemoTests(unittest.TestCase):
         self.assertIsNone(rows[2]['cues'][-1])
         self.assertEqual(rows[0]['mean'], 0.)
 
+    def test_short_imu_gap_is_display_only_and_long_gap_stays_blank(self):
+        times = np.arange(121) / 50
+        points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)
+        valid = np.ones(points.shape[:2], dtype=bool)
+        expert = Clip('imu', 'same', 'expert', times, points, valid)
+        user_valid = valid.copy()
+        user_valid[0] = False
+        user_valid[30:35] = False
+        user_valid[60:70] = False
+        user = replace(expert, label='user', valid=user_valid)
+        payload = clip_payload(user)
+        self.assertTrue(all(payload['interpolated_frames'][30:35]))
+        self.assertTrue(all(payload['frames'][31]))
+        self.assertTrue(all(frame is None for frame in payload['frames'][0]))
+        self.assertTrue(all(frame is None for frame in payload['frames'][65]))
+        result = compare(expert, user)
+        for row in result['rows']:
+            self.assertIsNone(row['cues'][31])
+            self.assertEqual(row['used_frames'], 105)
+        self.assertFalse(user.valid[31].any())
+
     def test_uniformly_slower_motion_keeps_the_same_feedback(self):
         times = np.linspace(0., 4., 201)
         points = np.repeat(np.asarray(self.pose, dtype=float)[None], len(times), axis=0)

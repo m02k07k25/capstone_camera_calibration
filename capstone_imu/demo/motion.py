@@ -16,6 +16,7 @@ FEEDBACK = ((0, "왼쪽 어깨"), (3, "오른쪽 어깨"), (1, "왼쪽 팔꿈치
             (4, "오른쪽 팔꿈치"), (2, "왼쪽 손목"), (5, "오른쪽 손목"))
 SAMPLE_COUNT = 121
 MIN_COMPARABLE_SAMPLES = 25
+MAX_DISPLAY_GAP_S = .15
 
 
 @dataclass
@@ -178,8 +179,22 @@ def display_frames(clip, points, valid):
 
 def clip_payload(clip):
     times, points, valid = sample_clip(clip)
+    interpolated = np.zeros(len(times), dtype=bool)
+    if clip.mode == 'imu':
+        blank = ~valid.any(axis=1)
+        for first, last in np.flatnonzero(np.diff(blank, prepend=False, append=False)).reshape(-1, 2):
+            if first == 0 or last == len(times):
+                continue
+            span = times[last] - times[first-1]
+            if span <= MAX_DISPLAY_GAP_S:
+                # The sampled arrays here belong to the display, so comparison retains its original mask.
+                fraction = (times[first:last] - times[first-1]) / span
+                points[first:last] = points[first-1] + fraction[:, None, None] * (points[last] - points[first-1])
+                valid[first:last] = valid[first-1] & valid[last]
+                interpolated[first:last] = valid[first:last].any(axis=1)
     return dict(label=clip.label, saved_name=clip.saved_name, duration_s=round(float(times[-1]),2),
                 frames=display_frames(clip,points,valid),
+                interpolated_frames=interpolated.tolist(),
                 local_rotations_saved=clip.local_rotations is not None)
 
 
