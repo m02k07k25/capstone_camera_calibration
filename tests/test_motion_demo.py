@@ -255,6 +255,54 @@ class MotionDemoTests(unittest.TestCase):
                 self.assertEqual(state['active_list']['index'], 1)
                 self.assertNotIn('user', state['clips'])
 
+    def test_collection_uses_stereo_and_imu_and_reports_missing_node_ids(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            demo = Demo(root/'demo', root/'sessions')
+            session = demo.sessions/'session_collection'
+
+            def fake_record(config, config_path, **kwargs):
+                self.assertEqual(config['output_directory'], str(demo.sessions))
+                self.assertEqual(config['gateway']['port'], demo.settings['serial_port'])
+                self.assertEqual(config['cameras']['width'], demo.settings['stereo_width'])
+                self.assertEqual(kwargs['duration'], 60)
+                self.assertEqual(kwargs['required_nodes'], 8)
+                self.assertFalse(kwargs['preview'])
+                self.assertFalse(kwargs.get('imu_only', False))
+                kwargs['on_progress'](dict(phase='imu_failure', session=str(session), ready_nodes=[1,2,4,5,6,8]))
+                raise RuntimeError('Test signal loss')
+
+            with patch('collection.record.record', side_effect=fake_record):
+                demo.begin_collection(60)
+                demo.worker.join(5)
+            self.assertFalse(demo.worker.is_alive())
+            self.assertEqual(demo.job['mode'], 'collect')
+            self.assertEqual(demo.collection, dict(phase='failed', missing_nodes=[3,7], session=session.name))
+            self.assertIn('수집을 중단', demo.job['error'])
+
+    def test_collection_returns_existing_session_format_to_replay_catalog(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            demo = Demo(root/'demo', root/'sessions')
+            session = demo.sessions/'session_collection'
+
+            def fake_record(*args, **kwargs):
+                session.mkdir(parents=True)
+                (session/'session.json').write_text('{"status":"complete"}')
+                for name in ('imu_raw.csv', 'camera_a.avi', 'camera_b.avi', 'camera_a_frames.csv', 'camera_b_frames.csv'):
+                    (session/name).touch()
+                kwargs['on_progress'](dict(phase='recording', session=str(session), ready_nodes=list(range(1,9))))
+                return session
+
+            with patch('collection.record.record', side_effect=fake_record):
+                demo.begin_collection(60)
+                demo.worker.join(5)
+            self.assertFalse(demo.worker.is_alive())
+            self.assertEqual(demo.collection, dict(phase='complete', missing_nodes=[], session=session.name))
+            self.assertIsNone(demo.job['error'])
+            for mode in ('imu','mono','stereo'):
+                self.assertEqual(demo.session_catalog(mode)[0]['name'], session.name)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -238,6 +238,22 @@ def recording_status(elapsed, duration):
     return f'동작 기록 중 · {max(0., duration-elapsed):.1f}초 남음'
 
 
+def collect_session(settings, raw_directory, duration, on_progress, stop):
+    from collection.record import record
+    from config.settings import load_config
+
+    config = load_config(CONFIG)
+    config['gateway']['port'] = settings['serial_port']
+    config['cameras'].update(a=settings['camera_a'], b=settings['camera_b'],
+                             backend=settings['camera_backend'], width=settings['stereo_width'],
+                             height=settings['stereo_height'])
+    if config['cameras']['a'] == config['cameras']['b']:
+        raise ValueError('서로 다른 카메라 번호 두 개를 지정하세요.')
+    config['output_directory'] = str(raw_directory.resolve())
+    return record(config, CONFIG, duration=duration, preview=False,
+                  required_nodes=8, stop_event=stop, on_progress=on_progress)
+
+
 def live_clip(mode, settings, raw_directory, status, stop):
     from config.settings import load_config
     from collection.record import record

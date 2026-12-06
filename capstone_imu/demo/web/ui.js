@@ -10,8 +10,10 @@ const modes = {
     mono: ['카메라 1대 · 같은 위치와 방향에서 촬영', '화면상의 2D 각도'],
     stereo: ['카메라 2대 · 스테레오 보정 필요', '3D 관절 각도'],
 };
-let mode = 'imu', state = {clips:{}}, activeJoint = null;
+const modeNames = {imu:'IMU', mono:'카메라 1대', stereo:'카메라 2대'};
+let mode = 'imu', view = 'imu', state = {clips:{}}, activeJoint = null;
 let busy = false, revision = -1, importRole = null, playbackFrame = null, beginTime;
+let jobMode = null, collectionStopping = false;
 let sessionFolders = new Map();
 let feedbackArms = [];
 let playbackRate = Number($('playback-rate').value);
@@ -38,15 +40,17 @@ function setStatus(message, error = false, canCancel = false) {
 
 function buttons() {
     document.querySelectorAll('[data-mode]').forEach((button) => {
-        button.disabled = busy;
-        button.setAttribute('aria-pressed',String(button.dataset.mode === mode));
+        button.disabled = busy && !(jobMode === 'collect' && button.dataset.mode === 'collect');
+        button.setAttribute('aria-pressed',String(button.dataset.mode === view));
     });
     document.querySelectorAll('.record').forEach((button) => {
         const role = button.dataset.live || button.dataset.import;
         button.disabled = busy || (role === 'user' && !state.clips.expert);
     });
-    $('expert-library').disabled = busy;
-    $('play').disabled = $('scrub').disabled = $('playback-rate').disabled = busy || !state.clips.expert;
+    const collecting = jobMode === 'collect' && view === 'collect';
+    $('play').disabled = $('scrub').disabled = $('playback-rate').disabled = (busy && !collecting) || !state.clips.expert;
+    $('collect-start').disabled = $('collect-duration').disabled = busy;
+    $('collect-stop').disabled = !busy || !collecting || collectionStopping;
     const active = state.active_list;
     $('active-list').hidden = !active;
     $('active-list-label').textContent = active ? active.name+' · '+(active.index+1)+'/'+active.count : '';
@@ -98,7 +102,9 @@ function draw(role) {
 
 function seek(value) {
     $('scrub').value = value;
-    $('progress').textContent = Math.round(value/120*100)+'%';
+    const elapsed = (value/120*(state.clips.expert?.duration_s || 0)).toFixed(1)+'초';
+    $('progress').textContent = elapsed;
+    $('scrub').setAttribute('aria-valuetext',elapsed);
     roles.forEach(draw);
     renderArmFeedback(value);
 }
@@ -292,19 +298,29 @@ async function refresh(autoplay = true) {
     });
     activeJoint = null;
     stopPlayback(); seek(0); feedback(); buttons();
-    if (autoplay && !busy) startPlayback();
+    if (autoplay && (!busy || (view === 'collect' && jobMode === 'collect'))) startPlayback();
 }
 
-function showExpertLibrary(recordings) {
-    const library = $('expert-library');
-    const placeholder = new Option('기록 선택', '');
-    placeholder.disabled = true;
-    library.replaceChildren(placeholder, ...recordings.map(recording => {
-        const time = new Date(recording.saved_at*1000).toLocaleString();
-        return new Option(recording.name+' · '+time, recording.id);
-    }));
-    library.value = '';
-    $('expert-library-field').hidden = !recordings.length;
+function renderCollection(collection) {
+    const phases = {idle:'대기', opening:'장치 연결 중', warmup:'동기화 대기', recording:'수집 중',
+        imu_failure:'수신 중단', cancelled:'수집 취소', failed:'수집 중단', complete:'저장 완료'};
+    $('collect-phase').textContent = collectionStopping ? '저장 중' : phases[collection.phase];
+    const nodes = collection.missing_nodes;
+    $('collect-nodes').textContent = nodes === null ? '—' : (nodes.length ? nodes.join(', ')+'번' : '없음');
+    $('collect-nodes').classList.toggle('missing',Boolean(nodes?.length));
+    const session = $('collect-session');
+    session.hidden = !collection.session || ['opening','warmup','recording'].includes(collection.phase);
+    session.textContent = collection.session ? '세션 '+collection.session : '';
+}
+
+function showView() {
+    const collecting = view === 'collect';
+    $('page-title').textContent = collecting ? '데이터 수집' : '동작 비교';
+    $('page-intro').hidden = collecting;
+    $('mode-note').textContent = collecting ? '카메라 2대 · IMU 8개 동시 수집' : modes[view][0];
+    $('mode-measure').textContent = collecting ? '' : modes[view][1];
+    $('user-take').hidden = $('feedback-panel').hidden = $('record-expert-button').hidden = collecting;
+    $('collect-take').hidden = !collecting;
 }
 
 function updateListButtons() {
@@ -363,6 +379,7 @@ function loadListItem(id, index) {
 }
 
 async function launch(body) {
+    jobMode = body.mode;
     busy = true; buttons(); stopPlayback(); setStatus('기록을 준비 중입니다.');
     try {
         await api('/api/start',body);
@@ -374,8 +391,16 @@ async function launch(body) {
 async function poll() {
     try {
         const job = await api('/api/status');
-        if (job.running && !busy) stopPlayback();
+        const initial = revision < 0;
+        if (initial && job.running && job.mode === 'collect') {
+            view = 'collect';
+            showView();
+        }
+        if (job.running && !busy && !(job.mode === 'collect' && view === 'collect')) stopPlayback();
         busy = job.running;
+        jobMode = job.mode;
+        if (!busy) collectionStopping = false;
+        renderCollection(job.collection);
         buttons();
         roles.forEach(role => {
             const image = $(role+'-preview');
@@ -390,11 +415,18 @@ async function poll() {
                 draw(role);
             }
         });
-        if (busy) setStatus(job.message,false,true);
+        if (busy && job.mode === 'collect') {
+            setStatus('');
+            if (initial) {
+                revision = job.revision;
+                await refresh();
+            }
+        }
+        else if (busy) setStatus(job.message,false,true);
         else if (revision!==job.revision) {
             revision = job.revision;
             setStatus(job.message,Boolean(job.error));
-            await refresh(!job.error);
+            if (initial || job.mode !== 'collect') await refresh(!job.error);
         }
     } catch (err) {
         setStatus(err.message,true);
@@ -404,14 +436,19 @@ async function poll() {
 }
 
 document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', async () => {
-    if (mode===button.dataset.mode) return;
+    const requested = button.dataset.mode;
+    if (view===requested) return;
+    view = requested;
+    setStatus('');
+    showView();
+    if (view === 'collect' || view === mode) {
+        buttons();
+        return;
+    }
     stopPlayback();
-    mode = button.dataset.mode;
+    mode = view;
     state = {clips:{}};
     buttons();
-    $('mode-note').textContent = modes[mode][0];
-    $('mode-measure').textContent = modes[mode][1];
-    setStatus('');
     try { await refresh(); } catch (err) { setStatus(err.message,true); }
 }));
 document.querySelectorAll('[data-live]').forEach(button => button.addEventListener('click', () => {
@@ -438,7 +475,6 @@ document.querySelectorAll('[data-import]').forEach(button => button.addEventList
         $('import-expert-name').disabled = !savingExpert;
         $('import-expert-name').value = '';
         $('import-submit').textContent = savingExpert ? '전문가 기록으로 저장' : '가져오기';
-        showExpertLibrary(savingExpert ? state.experts || [] : []);
         $('import').showModal();
     } catch (err) { setStatus(err.message,true); }
 }));
@@ -507,16 +543,40 @@ for (const [button, offset] of [['list-previous',-1],['list-next',1]]) {
         if (active) loadListItem(active.id,active.index+offset);
     });
 }
-$('expert-library').addEventListener('change', async (event) => {
-    const library = event.target;
-    const recording_id = library.value;
+$('open-experts').addEventListener('click', async () => {
+    const requested = view;
+    try {
+        const inputs = view === 'collect' ? Object.keys(modes) : [mode];
+        const archive = await Promise.all(inputs.map(async input => {
+            const recordings = await api('/api/experts?mode='+input);
+            return recordings.map(recording => ({...recording,input}));
+        }));
+        if (requested !== view || $('saved-experts').open) return;
+        const recordings = archive.flat().sort((a,b) => b.saved_at-a.saved_at);
+        const library = $('expert-library');
+        library.replaceChildren(...recordings.map(recording => {
+            const label = (inputs.length>1 ? modeNames[recording.input]+' · ' : '') + recording.name;
+            return new Option(label,recording.input+':'+recording.id);
+        }));
+        if (!recordings.length) library.add(new Option('저장된 전문가 기록 없음',''));
+        library.disabled = $('load-expert').disabled = !recordings.length;
+        $('saved-experts').showModal();
+    } catch (err) { setStatus(err.message,true); }
+});
+$('close-experts').addEventListener('click', () => $('saved-experts').close());
+$('saved-experts-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const [input, recording_id] = $('expert-library').value.split(':');
     if (!recording_id) return;
-    library.value = '';
-    $('import').close();
+    $('saved-experts').close();
+    const previous = mode;
+    mode = input;
+    jobMode = mode;
     busy = true; buttons(); stopPlayback();
     try {
         await api('/api/select-expert', { mode, recording_id });
     } catch (err) {
+        mode = previous;
         busy = false; buttons(); setStatus(err.message,true);
     }
 });
@@ -537,6 +597,31 @@ $('settings').addEventListener('click', event => {
 $('cancel').addEventListener('click', async () => {
     $('cancel').disabled = true;
     try { await api('/api/stop',{}); } catch (err) { setStatus(err.message,true); }
+});
+$('collect-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    jobMode = 'collect';
+    busy = true;
+    buttons();
+    setStatus('');
+    renderCollection({phase:'opening',missing_nodes:null,session:null});
+    try {
+        await api('/api/collect',{duration:$('collect-duration').valueAsNumber});
+    } catch (err) {
+        busy = false;
+        buttons();
+        renderCollection({phase:'failed',missing_nodes:null,session:null});
+        setStatus(err.message,true);
+    }
+});
+$('collect-stop').addEventListener('click', async () => {
+    collectionStopping = true;
+    buttons();
+    try { await api('/api/stop',{}); } catch (err) {
+        collectionStopping = false;
+        buttons();
+        setStatus(err.message,true);
+    }
 });
 $('scrub').addEventListener('input', event => { stopPlayback(); seek(Number(event.target.value)); });
 $('play').addEventListener('click', () => {

@@ -17,7 +17,7 @@ import webbrowser
 import numpy as np
 
 from .capture import (ML, CONFIG, SESSION_DIR, IMU_MODEL, IMU_CALIBRATION, CAMERA_MODEL,
-                      configure_cpu, imu_clip, camera_clip, live_clip)
+                      collect_session, configure_cpu, imu_clip, camera_clip, live_clip)
 from .motion import Clip, align_motion_start, clip_payload, compare
 from config.settings import load_config, write_json
 
@@ -98,6 +98,7 @@ class Demo:
         self.settings = validate_settings({**defaults(),**user_settings})
         self.lock = threading.Lock()
         self.job = dict(running=False, message='', revision=0)
+        self.collection = dict(phase='idle', missing_nodes=None, session=None)
         self.stop = threading.Event()
         self.worker = None
 
@@ -127,7 +128,7 @@ class Demo:
                 raise ValueError('저장된 전문가 기록을 찾을 수 없습니다.')
             clip = Clip.load(path)
             clip.save(self.path(mode, 'expert'))
-            self.job.update(message=f'「{clip.saved_name}」을 불러왔습니다.', error=None,
+            self.job.update(message=f'「{clip.saved_name}」을 불러왔습니다.', error=None, mode=mode, role='expert',
                             revision=self.job['revision']+1)
 
     def preserve_legacy_expert(self, mode):
@@ -246,6 +247,42 @@ class Demo:
             write_json(self.settings_path,changed)
             self.settings = changed
 
+    def begin_collection(self, duration):
+        if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+                or not math.isfinite(duration) or duration <= 0):
+            raise ValueError('수집 시간을 초 단위로 입력하세요.')
+        with self.lock:
+            if self.job['running']:
+                raise ValueError('다른 기록을 처리 중입니다.')
+            self.stop = threading.Event()
+            self.collection = dict(phase='opening', missing_nodes=None, session=None)
+            self.job.update(running=True, message='', mode='collect', role='user', error=None, preview=None)
+            self.worker = threading.Thread(target=self.run_collection,
+                                           args=(duration, deepcopy(self.settings), self.stop), daemon=True)
+            self.worker.start()
+
+    def run_collection(self, duration, settings, stop):
+        def progress(event):
+            with self.lock:
+                self.collection.update(phase=event['phase'], session=Path(event['session']).name)
+                if 'ready_nodes' in event:
+                    self.collection['missing_nodes'] = sorted(set(range(1,9)) - set(event['ready_nodes']))
+
+        error = None
+        try:
+            session = collect_session(settings, self.sessions, duration, progress, stop)
+            metadata = json.loads((session/'session.json').read_text(encoding='utf-8'))
+            phase = 'cancelled' if metadata['status'] == 'cancelled' else 'complete'
+        except Exception as exc:
+            phase = 'failed'
+            error = str(exc) or type(exc).__name__
+        with self.lock:
+            if self.collection['phase'] == 'imu_failure':
+                error = '유효한 IMU 신호가 끊겨 수집을 중단했습니다.'
+            self.collection['phase'] = phase
+            self.job.update(running=False, error=error, message=error or '',
+                            revision=self.job['revision']+1)
+
     def begin(self, mode, role, source, name=None, start=None, end=None, save_name=None, list_id=None, item_index=None):
         if mode not in MODES or role not in ROLES or source not in ('live','session','list'):
             raise ValueError('지원하지 않는 입력 모드 또는 기록 종류입니다.')
@@ -355,13 +392,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('입력 모드가 잘못되었습니다.')
             if url.path=='/api/status':
                 with app.lock:
-                    output = dict(app.job)
+                    output = dict(app.job, collection=app.collection.copy())
             elif url.path=='/api/settings':
                 output = app.settings
             elif url.path=='/api/state':
                 output = app.state(mode)
             elif url.path=='/api/sessions':
                 output = app.session_catalog(mode)
+            elif url.path=='/api/experts':
+                output = app.expert_recordings(mode)
             elif url.path=='/api/lists':
                 output = app.list_catalog(mode)
             else:
@@ -388,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
             app = self.server.app
             if self.path=='/api/start':
                 app.begin(**data)
+            elif self.path=='/api/collect':
+                app.begin_collection(**data)
             elif self.path=='/api/select-expert':
                 app.select_expert(**data)
             elif self.path=='/api/settings':

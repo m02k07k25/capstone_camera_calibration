@@ -11,11 +11,12 @@
   </div></header>
   <main>
     <section class="heading">
-      <div><h1>동작 비교</h1><p>전문가 동작을 기록한 뒤 같은 동작을 따라 해 보세요.</p></div>
+      <div><h1 id="page-title">동작 비교</h1><p id="page-intro">전문가 동작을 기록한 뒤 같은 동작을 따라 해 보세요.</p></div>
       <div class="mode-picker" role="group" aria-label="입력 모드">
         <button data-mode="imu" aria-pressed="true">IMU</button>
         <button data-mode="mono" aria-pressed="false">카메라 1대</button>
         <button data-mode="stereo" aria-pressed="false">카메라 2대</button>
+        <button data-mode="collect" aria-pressed="false">수집</button>
       </div>
     </section>
     <div class="stage-note"><span id="mode-note">IMU 8개 · 카메라 없이 기록</span><span id="mode-measure">3D 자세 추정</span></div>
@@ -23,23 +24,34 @@
       <article class="take expert">
         <div class="take-heading"><h2><span class="take-dot"></span>전문가</h2><span id="expert-info" class="take-info">기준 동작</span></div>
         <div class="viewport"><canvas id="expert-canvas" width="520" height="232" aria-label="전문가 자세"></canvas><img id="expert-preview" alt="전문가 카메라 미리보기" hidden><p id="expert-empty">전문가 동작을 기록하세요.</p></div>
-        <div class="take-actions"><button class="record primary" data-live="expert">전문가 기록</button><button class="subtle record" data-import="expert">세션 불러오기</button><button class="subtle record" id="open-lists">리스트</button></div>
+        <div class="take-actions"><button class="record primary" id="record-expert-button" data-live="expert">전문가 기록</button><button class="subtle record" id="open-experts">전문가 불러오기</button><button class="subtle record" data-import="expert">세션 불러오기</button><button class="subtle record" id="open-lists">리스트</button></div>
         <div class="list-nav" id="active-list" aria-label="전문가 리스트" hidden>
           <button class="subtle" id="list-previous" type="button">이전</button>
           <span id="active-list-label"></span>
           <button class="subtle" id="list-next" type="button">다음</button>
         </div>
       </article>
-      <article class="take user">
+      <article class="take user" id="user-take">
         <div class="take-heading"><h2><span class="take-dot"></span>사용자</h2><span id="user-info" class="take-info">따라 한 동작</span></div>
         <div class="viewport"><canvas id="user-canvas" width="520" height="232" aria-label="사용자 자세"></canvas><img id="user-preview" alt="사용자 카메라 미리보기" hidden><p id="user-empty">전문가 동작을 따라 기록하세요.</p></div>
         <div class="take-actions"><button class="record primary" data-live="user" title="장치를 연결하고 사용자 동작을 기록합니다" disabled>연결</button><button class="subtle record" data-import="user" disabled>세션 불러오기</button></div>
+      </article>
+      <article class="take user" id="collect-take" hidden>
+        <div class="take-heading"><h2><span class="take-dot"></span>원본 수집</h2><span id="collect-phase" class="take-info">대기</span></div>
+        <div class="collect-body">
+          <form id="collect-form">
+            <label>수집 시간 (초)<input id="collect-duration" type="number" min="1" step="1" value="60" required></label>
+            <div class="collect-actions"><button class="primary" id="collect-start" type="submit">수집 시작</button><button class="subtle" id="collect-stop" type="button" disabled>수집 종료</button></div>
+          </form>
+          <div class="node-report"><span>미수신 노드</span><strong id="collect-nodes" role="status">—</strong></div>
+          <p id="collect-session" class="form-note" hidden></p>
+        </div>
       </article>
     </section>
     <section class="control" aria-label="동작 재생">
       <button id="play" aria-label="동작 재생" disabled>▶ <span>재생</span></button>
       <input id="scrub" type="range" min="0" max="120" value="0" aria-label="동작 진행률" disabled>
-      <span id="progress">0%</span>
+      <span id="progress">0.0초</span>
       <label class="playback-rate">배속
         <select id="playback-rate" aria-label="전문가 기준 재생 속도" disabled>
           <option value="0.5">0.5×</option>
@@ -51,7 +63,7 @@
       </label>
     </section>
     <div id="status" class="status" role="status" hidden><span id="status-text"></span><button id="cancel" class="subtle">기록 취소</button></div>
-    <section class="feedback" aria-labelledby="feedback-title">
+    <section class="feedback" id="feedback-panel" aria-labelledby="feedback-title">
       <h2 id="feedback-title">자세 피드백</h2>
       <div id="feedback-empty" class="feedback-empty">두 동작을 기록하면 관절별 차이를 볼 수 있습니다.</div>
       <div id="feedback" class="feedback-grid"></div>
@@ -65,6 +77,13 @@
       <button class="primary" type="submit">기록 시작</button>
     </form>
   </dialog>
+  <dialog id="saved-experts" aria-labelledby="saved-experts-title">
+    <div class="dialog-title"><h2 id="saved-experts-title">전문가 불러오기</h2><button class="subtle" type="button" id="close-experts" aria-label="닫기">✕</button></div>
+    <form id="saved-experts-form">
+      <label>저장된 전문가 기록<select id="expert-library" required></select></label>
+      <button class="primary" id="load-expert" type="submit">불러오기</button>
+    </form>
+  </dialog>
   <dialog id="import" aria-labelledby="import-title">
     <form id="import-form">
       <div class="dialog-title"><h2 id="import-title">세션 불러오기</h2><button class="subtle" type="button" id="close-import" aria-label="닫기">✕</button></div>
@@ -75,7 +94,6 @@
       <p class="form-note">동작 한 번에 해당하는 구간을 선택하세요.</p>
       <label id="import-expert-name-label" hidden>저장 이름<input id="import-expert-name" maxlength="60" placeholder="예: 어깨 들어 올리기" disabled></label>
       <button id="import-submit" class="primary" type="submit">가져오기</button>
-      <label id="expert-library-field" hidden>저장된 전문가 기록<select id="expert-library"></select></label>
     </form>
   </dialog>
   <dialog id="lists" aria-labelledby="lists-title">
