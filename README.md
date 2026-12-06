@@ -174,3 +174,19 @@ python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output ou
 ~~~
 
 최종 체크포인트는 `outputs/models/imu_smpl24_rotations.pt`(BiLSTM)와 `outputs/models/imu_smpl24_tcn_rotations.pt`(TCN)입니다. AMASS 원본과 생성된 학습 NPZ는 라이선스 및 용량 때문에 저장소에 포함하지 않습니다.
+
+### 실측 대비 증강 옵션 (선택)
+
+2026-11-05 실측 분석(`docs/real_data/report_20261105_ko.md`)에서 사전학습 모델이 월드 방위·센서 부착 오차에 민감했습니다. `train`/`train-tcn`에 아래 옵션을 켜면 학습 배치에만 증강을 적용합니다. 기본값은 모두 꺼져 있어 기존 결과와 동일합니다.
+
+~~~powershell
+python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output outputs/models/imu_smpl24_tcn_aug.pt `
+  --aug-yaw --aug-mount-deg 10 --aug-noise --aug-chest-dropout 0.3
+~~~
+
+- `--aug-yaw`: 창마다 월드 yaw를 무작위 회전(루트 회전·관절 위치 라벨도 함께 회전)
+- `--aug-mount-deg`: 센서 부착 각도 오차(표준편차, 도)
+- `--aug-noise`: 가속도·각속도 노이즈와 창별 바이어스
+- `--aug-chest-dropout`: 가슴 센서를 골반 센서로 대체할 확률(가슴 노드 없이 수집할 때 대비)
+
+실측 데이터 파인튜닝은 `capstone_imu/real/README_ko.md`를 참고하세요.

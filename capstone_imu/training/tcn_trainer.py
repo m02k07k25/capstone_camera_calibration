@@ -15,9 +15,11 @@ from capstone_imu.training.trainer import (
     SequenceWindowDataset,
     _atomic_save_checkpoint,
     _cpu_state_dict,
+    add_augment_args,
     cap_split_windows,
     discover_sequences,
     fit_input_normalization,
+    make_augment,
     make_loader,
     make_windows,
     resolve_device,
@@ -53,6 +55,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto", help="auto, cpu, cuda, or cuda:0")
     parser.add_argument("--resume", action="store_true", help="Resume from the progress checkpoint at --output")
+    add_augment_args(parser)
     return parser.parse_args()
 
 
@@ -134,6 +137,9 @@ def main() -> int:
         "patience": args.patience,
         "seed": args.seed,
     }
+    augment = make_augment(args, input_mean, input_std)
+    if augment is not None:  # only recorded when used, so older checkpoints still resume
+        training_config["augment"] = augment.config()
     source_group_splits = {
         name: sorted({sequence.group for sequence in rows}) for name, rows in splits.items()
     }
@@ -149,7 +155,7 @@ def main() -> int:
     parameter_count = sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad)
     print(f"TCN trainable parameters: {parameter_count:,}; device: {device}")
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
-    trainer = IMUSMPL24Trainer(model, optimizer, device, args.fk_weight)
+    trainer = IMUSMPL24Trainer(model, optimizer, device, args.fk_weight, augment=augment)
     best_validation_score = float("inf")
     best_validation_metrics = None
     best_state = None

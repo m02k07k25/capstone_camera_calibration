@@ -129,7 +129,24 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto", help="auto, cpu, cuda, or cuda:0")
     parser.add_argument("--resume", action="store_true", help="Resume from the progress checkpoint at --output")
+    add_augment_args(parser)
     return parser.parse_args()
+
+
+def add_augment_args(parser: argparse.ArgumentParser) -> None:
+    """Opt-in realism augmentation (see capstone_imu.training.augment). Default: off."""
+    parser.add_argument("--aug-yaw", action="store_true", help="Random world yaw per window (labels rotate too)")
+    parser.add_argument("--aug-mount-deg", type=float, default=0.0, help="Std of random sensor mounting rotation (deg)")
+    parser.add_argument("--aug-noise", action="store_true", help="Accel/gyro white noise + per-window bias")
+    parser.add_argument("--aug-chest-dropout", type=float, default=0.0, help="Probability to replace chest by pelvis")
+
+
+def make_augment(args, input_mean, input_std):
+    from capstone_imu.training.augment import RealismAugment
+
+    augment = RealismAugment(input_mean, input_std, yaw=args.aug_yaw, mount_deg=args.aug_mount_deg,
+                             noise=args.aug_noise, chest_dropout=args.aug_chest_dropout, seed=args.seed)
+    return augment if augment.enabled else None
 
 
 def resolve_device(requested: str) -> torch.device:
@@ -374,11 +391,13 @@ def evaluate(model, loader, device: torch.device) -> dict[str, float]:
 class IMUSMPL24Trainer:
     """Own the model, optimizer, and per-epoch training/evaluation behavior."""
 
-    def __init__(self, model: nn.Module, optimizer, device: torch.device, fk_weight: float) -> None:
+    def __init__(self, model: nn.Module, optimizer, device: torch.device, fk_weight: float, augment=None) -> None:
         self.model = model
         self.optimizer = optimizer
         self.device = device
         self.fk_weight = fk_weight
+        # Optional callable (features, target_6d, target_positions) -> same; training batches only.
+        self.augment = augment
 
     def train_epoch(self, loader: DataLoader) -> float:
         self.model.train()
@@ -389,6 +408,8 @@ class IMUSMPL24Trainer:
             target_6d = target_6d.to(self.device)
             target_positions = target_positions.to(self.device)
             rest_offsets = rest_offsets.to(self.device)
+            if self.augment is not None:
+                features, target_6d, target_positions = self.augment(features, target_6d, target_positions)
             self.optimizer.zero_grad(set_to_none=True)
             predicted_6d = self.model(features)
             predicted_rotations = rotation_6d_to_matrix(predicted_6d)
@@ -481,6 +502,9 @@ def main() -> int:
         "patience": args.patience,
         "seed": args.seed,
     }
+    augment = make_augment(args, input_mean, input_std)
+    if augment is not None:  # only recorded when used, so older checkpoints still resume
+        training_config["augment"] = augment.config()
     source_group_splits = {
         name: sorted({sequence.group for sequence in split}) for name, split in splits.items()
     }
@@ -489,7 +513,7 @@ def main() -> int:
     }
     model = IMUSMPL24Model(hidden_size=args.hidden_size, dropout=args.dropout).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
-    trainer = IMUSMPL24Trainer(model, optimizer, device, args.fk_weight)
+    trainer = IMUSMPL24Trainer(model, optimizer, device, args.fk_weight, augment=augment)
     best_validation_score = float("inf")
     best_validation_metrics = None
     best_state = None
