@@ -1,0 +1,263 @@
+"""Compare matched portions of two takes in their observed coordinate space."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import numpy as np
+
+
+# Nine shared landmarks in screen/body order.
+LANDMARKS = ("left_shoulder", "left_elbow", "left_wrist", "right_shoulder",
+             "right_elbow", "right_wrist", "left_hip", "right_hip", "head")
+FEEDBACK = ((0, "왼쪽 어깨"), (3, "오른쪽 어깨"), (1, "왼쪽 팔꿈치"),
+            (4, "오른쪽 팔꿈치"), (2, "왼쪽 손목"), (5, "오른쪽 손목"))
+SAMPLE_COUNT = 121
+MIN_COMPARABLE_SAMPLES = 25
+
+
+@dataclass
+class Clip:
+    mode: str
+    signature: str
+    label: str
+    times: np.ndarray
+    points: np.ndarray
+    valid: np.ndarray
+    local_rotations: np.ndarray | None = None
+    saved_name: str | None = None
+
+    def save(self, path: Path) -> None:
+        metadata = dict(mode=self.mode, signature=self.signature, label=self.label, saved_name=self.saved_name)
+        fields = dict(metadata=json.dumps(metadata, ensure_ascii=False),
+                      times=self.times, points=self.points, valid=self.valid)
+        if self.local_rotations is not None:
+            fields['joint_local_rotations'] = self.local_rotations
+        with NamedTemporaryFile(dir=path.parent, suffix='.tmp', delete=False) as handle:
+            temporary = Path(handle.name)
+        try:
+            with temporary.open('wb') as handle:
+                np.savez_compressed(handle, **fields)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    @classmethod
+    def load(cls, path: Path) -> Clip:
+        with np.load(path, allow_pickle=False) as data:
+            return cls(**json.loads(str(data['metadata'])), times=data['times'], points=data['points'],
+                valid=data['valid'], local_rotations=data.get('joint_local_rotations'))
+
+
+def normalized(vector):
+    return vector / np.maximum(np.linalg.norm(vector, axis=-1, keepdims=True), 1e-9)
+
+
+def angle(a, b):
+    return np.degrees(np.arccos(np.clip((normalized(a)*normalized(b)).sum(-1), -1., 1.)))
+
+
+def angles_of(points, valid):
+    hips = (points[:, 6] + points[:, 7]) / 2
+    shoulders = (points[:, 0] + points[:, 3]) / 2
+    down = hips - shoulders
+    torso = valid[:, [0, 3, 6, 7]].all(1) & (np.linalg.norm(down, axis=1)>1e-6)
+    results = []
+    for shoulder in (0, 3):
+        upper = points[:, shoulder+1] - points[:, shoulder]
+        forearm = points[:, shoulder+2] - points[:, shoulder+1]
+        upper_ok = valid[:, shoulder] & valid[:, shoulder+1] & (np.linalg.norm(upper, axis=1)>1e-6)
+        fore_ok = valid[:, shoulder+2] & (np.linalg.norm(forearm, axis=1)>1e-6)
+        results.extend((np.where(torso & upper_ok, angle(upper, down), np.nan),
+                        np.where(upper_ok & fore_ok, angle(upper, forearm), np.nan)))
+    return np.stack(results, axis=1)
+
+
+def torso_coordinates(points, valid):
+    """Express landmarks in each clip's torso axes and median torso length."""
+    hips = (points[:, 6] + points[:, 7]) / 2
+    up = (points[:, 0] + points[:, 3]) / 2 - hips
+    lengths = np.linalg.norm(up, axis=1)
+    shoulders = points[:, 0] - points[:, 3]
+    side = normalized(shoulders)
+    perpendicular = up - (up * side).sum(1, keepdims=True) * side
+    torso = valid[:, [0, 3, 6, 7]].all(1) & (np.linalg.norm(shoulders, axis=1) > 1e-6)
+    torso &= np.linalg.norm(perpendicular, axis=1) > 1e-6
+    vertical = normalized(perpendicular)
+    axes = (side, vertical)
+    if points.shape[-1] == 3:
+        axes += (np.cross(side, vertical),)
+    basis = np.stack(axes, axis=2)
+    length = np.median(lengths[torso]) if torso.any() else 1.
+    relative = (points - hips[:, None]) @ basis / length
+    return np.where((torso[:, None] & valid)[..., None], relative, np.nan), float(length)
+
+
+def sample_clip(clip):
+    if len(clip.times) < 2 or clip.times[-1]-clip.times[0] < .8:
+        raise ValueError('비교할 동작 구간을 1초 이상 선택하세요.')
+    relative = clip.times-clip.times[0]
+    grid = np.linspace(0, relative[-1], SAMPLE_COUNT)
+    hi = np.clip(np.searchsorted(relative, grid), 1, len(relative)-1)
+    lo = hi-1
+    span = relative[hi]-relative[lo]
+    fraction = (grid-relative[lo])/span
+    # Distinguish frames sampled exactly at a boundary from actual interpolation.
+    exact_hi = np.isclose(fraction, 1.)
+    exact_lo = np.isclose(fraction, 0.)
+    valid = ((clip.valid[lo] & clip.valid[hi] & (span<=.22)[:, None])
+             | (exact_hi[:, None] & clip.valid[hi]) | (exact_lo[:, None] & clip.valid[lo]))
+    a = np.nan_to_num(clip.points[lo])
+    b = np.nan_to_num(clip.points[hi])
+    points = a+(b-a)*fraction[:, None, None]
+    return grid, points, valid
+
+
+def align_motion_start(clip):
+    """Select one observable arm movement for side-by-side playback."""
+    time, points, valid = sample_clip(clip)
+    angles = angles_of(points, valid)
+    observed = np.flatnonzero(np.isfinite(angles).any(1))
+    if not len(observed):
+        return clip
+    start, end = time[observed[[0, -1]]]
+    limits = []
+    for column in angles.T:
+        known = column[np.isfinite(column)]
+        limits.append(np.percentile(known, (10, 90)) if len(known) >= MIN_COMPARABLE_SAMPLES else (0., 0.))
+    low, high = np.asarray(limits).T
+    joint = np.argmax(high - low)
+    excursion = high[joint] - low[joint]
+    if excursion >= 18.:
+        signal = angles[:, joint].copy()
+        known = np.flatnonzero(np.isfinite(signal))
+        # Bridge brief gaps only for finding interval edges. Playback and scores keep their masks.
+        for first, second in zip(known[:-1], known[1:]):
+            if second > first + 1 and time[second] - time[first] <= .25:
+                signal[first:second+1] = np.interp(time[first:second+1], time[[first, second]], signal[[first, second]])
+        active = signal > low[joint] + max(8., .15 * excursion)
+        spans = np.flatnonzero(np.diff(active, prepend=False, append=False)).reshape(-1, 2)
+        spans = [(a, b) for a, b in spans if time[b-1] - time[a] >= .8]
+        complete = [(a, b) for a, b in spans if a and b < len(time)
+                    and np.isfinite(signal[[a-1, b]]).all()]
+        if spans:
+            first, last = complete[0] if complete else max(spans, key=lambda span: time[span[1]-1] - time[span[0]])
+            start = max(start, time[first] - .1)
+            end = min(end, time[last-1] + .1)
+    relative = clip.times - clip.times[0]
+    first = np.searchsorted(relative, start - 1e-9)
+    last = np.searchsorted(relative, end + 1e-9, side='right')
+    if last - first < 2 or relative[last-1] - relative[first] < .8:
+        return clip
+    span = slice(first, last)
+    rotations = None if clip.local_rotations is None else clip.local_rotations[span]
+    return replace(clip, times=clip.times[span], points=clip.points[span], valid=clip.valid[span],
+                   local_rotations=rotations)
+
+
+def display_frames(clip, points, valid):
+    if clip.mode=='imu':
+        points = points[..., [1, 2]].copy()
+        points[..., 1] *= -1
+    else:
+        points = points[..., :2].copy()
+    points[..., 0] *= -1
+    torso = valid[:, [0, 3, 6, 7]].all(1)
+    anchor = (points[:, 6]+points[:, 7])/2
+    lengths = np.linalg.norm((points[:, 0]+points[:, 3])/2-anchor,axis=-1)
+    observed = lengths[torso & (lengths>1e-6)]
+    scale = float(np.median(observed)) if len(observed) else 1.
+    center = np.median(anchor[torso],axis=0) if torso.any() else np.zeros(2)
+    points = (points-np.where(torso[:,None],anchor,center)[:,None])/scale
+    return [[point.round(4).tolist() if good else None for point,good in zip(frame,mask)]
+            for frame,mask in zip(points,valid)]
+
+
+def clip_payload(clip):
+    times, points, valid = sample_clip(clip)
+    return dict(label=clip.label, saved_name=clip.saved_name, duration_s=round(float(times[-1]),2),
+                frames=display_frames(clip,points,valid),
+                local_rotations_saved=clip.local_rotations is not None)
+
+
+def direction_cue(vector, subject):
+    axis = np.argmax(np.abs(vector))
+    positive = vector[axis] > 0
+    direction, word = (
+        (('left', '왼쪽으로'), ('right', '오른쪽으로')),
+        (('up', '위로'), ('down', '아래로')),
+        (('forward', '앞으로'), ('back', '뒤로')),
+    )[axis][0 if positive else 1]
+    return dict(direction=direction, instruction=f'{subject} {word}')
+
+
+def correction_cue(joint, difference, direction_error, upper_delta, wrist_delta):
+    if joint == 2 and np.linalg.norm(wrist_delta) >= .04:
+        return direction_cue(wrist_delta, '손목을')
+    if joint == 1 and abs(difference) >= 2.:
+        if difference < 0:
+            return dict(direction='bend', instruction='팔꿈치를 더 굽히기')
+        return dict(direction='extend', instruction='팔꿈치를 더 펴기')
+    if joint == 0:
+        if abs(difference) >= 2.:
+            if difference < 0:
+                return dict(direction='up', instruction='팔을 더 올리기')
+            return dict(direction='down', instruction='팔을 조금 내리기')
+        if direction_error >= 5.:
+            return direction_cue(upper_delta, '팔을')
+    return dict(direction='hold', instruction='자세 유지')
+
+
+def compare(expert: Clip, user: Clip):
+    if expert.mode!=user.mode or expert.signature!=user.signature:
+        raise ValueError('같은 입력 모드와 보정 설정으로 기록한 동작끼리 비교할 수 있습니다.')
+    _, ep, ev = sample_clip(expert)
+    ut, up, uv = sample_clip(user)
+    a, b = angles_of(ep,ev), angles_of(up,uv)
+    expert_body, expert_torso_length = torso_coordinates(ep, ev)
+    user_body, _ = torso_coordinates(up, uv)
+    wrist_delta = expert_body[:, [2, 5]] - user_body[:, [2, 5]]
+    wrist_distances = np.linalg.norm(wrist_delta, axis=-1)
+    wrist_unit = 'torso'
+    if expert.mode in ('imu', 'stereo'):
+        # The IMU template is in meters, while stereo reconstruction is in millimeters.
+        wrist_distances *= expert_torso_length * (100 if expert.mode == 'imu' else .1)
+        wrist_unit = 'cm'
+    first = expert_body[:, [1, 4]] - expert_body[:, [0, 3]]
+    second = user_body[:, [1, 4]] - user_body[:, [0, 3]]
+    upper_delta = normalized(first) - normalized(second)
+    observed = (np.linalg.norm(first, axis=-1) > 1e-6) & (np.linalg.norm(second, axis=-1) > 1e-6)
+    direction_errors = np.where(observed, angle(first, second), np.nan)
+    rows = []
+    for landmark, name in FEEDBACK:
+        side, joint = divmod(landmark, 3)
+        is_wrist = joint == 2
+        index = 2 * side + joint
+        diff = wrist_distances[:, side] if is_wrist else b[:, index] - a[:, index]
+        observed = np.flatnonzero(np.isfinite(diff))
+        row = dict(landmark=landmark, name=name, used_frames=len(observed))
+        if len(observed) >= MIN_COMPARABLE_SAMPLES:
+            # P90 avoids selecting an isolated spike. The example is the actual
+            # frame nearest this error, so the slider and cue agree.
+            magnitude = np.abs(diff[observed])
+            selection = np.fmax(magnitude, direction_errors[observed, side]) if joint == 0 else magnitude
+            p90 = np.percentile(selection,90)
+            frame = int(observed[np.argmin(np.abs(selection-p90))])
+            metric_precision = 2 if is_wrist and wrist_unit == 'torso' else 1
+            row.update(mean=round(float(magnitude.mean()),metric_precision), example_frame=frame,
+                       p90=round(float(p90),1), user_s=round(float(ut[frame]),2))
+            if is_wrist:
+                row.update(example_difference=round(float(diff[frame]), metric_precision), unit=wrist_unit)
+            else:
+                row.update(expected=round(float(a[frame, index]),1), actual=round(float(b[frame, index]),1),
+                           signed=round(float(diff[frame]),1))
+            row.update(correction_cue(joint, diff[frame], direction_errors[frame, side],
+                                      upper_delta[frame, side], wrist_delta[frame, side]))
+        if ep.shape[-1] == 3 and joint == 0:
+            values = direction_errors[:, side]
+            if np.isfinite(values).sum()>=MIN_COMPARABLE_SAMPLES:
+                row['direction_mean'] = round(float(np.nanmean(values)),1)
+        rows.append(row)
+    return dict(rows=rows, sample_count=SAMPLE_COUNT)

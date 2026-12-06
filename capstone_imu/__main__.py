@@ -14,6 +14,7 @@ COMMANDS = {
     "train": "capstone_imu.training.trainer",
     "train-tcn": "capstone_imu.training.tcn_trainer",
     "predict": "capstone_imu.inference.predictor",
+    "feedback": "capstone_imu.demo.app",
     "rehab-templates": "capstone_imu.data.rehab.create_shoulder_rehab_dataset",
     "rehab-build": "capstone_imu.data.rehab.build_dataset",
     "rehab-combine": "capstone_imu.data.rehab.combine_datasets",

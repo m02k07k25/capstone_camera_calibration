@@ -1,0 +1,380 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const roles = ['expert', 'user'];
+const jointLabels = ['어깨', '팔꿈치', '손목'];
+const edges = [[0,1],[1,2],[3,4],[4,5],[0,3],[0,6],[3,7],[6,7],[8,0],[8,3]];
+const emptyPose = [[-.47,-1], [-.57,-.55], [-.62,-.14], [.47,-1], [.57,-.55],
+    [.62,-.14], [-.29,0], [.29,0], [0,-1.38]];
+const modes = {
+    imu: ['IMU 8개 · 카메라 없이 기록', '3D 자세 추정'],
+    mono: ['카메라 1대 · 같은 위치와 방향에서 촬영', '화면상의 2D 각도'],
+    stereo: ['카메라 2대 · 스테레오 보정 필요', '3D 관절 각도'],
+};
+let mode = 'imu', state = {clips:{}}, activeJoint = null;
+let busy = false, revision = -1, importRole = null, playbackFrame = null, beginTime;
+let sessionFolders = new Map();
+
+async function api(path, value) {
+    const options = value === undefined ? {} :
+        {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(value)};
+    const response = await fetch(path, options);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '요청을 처리하지 못했습니다.');
+    return result;
+}
+
+function setStatus(message, error = false, canCancel = false) {
+    $('status').hidden = !message;
+    $('status').classList.toggle('error',error);
+    $('status-text').textContent = message;
+    $('cancel').hidden = !canCancel;
+    $('cancel').disabled = false;
+}
+
+function buttons() {
+    document.querySelectorAll('[data-mode]').forEach((button) => {
+        button.disabled = busy;
+        button.setAttribute('aria-pressed',String(button.dataset.mode === mode));
+    });
+    document.querySelectorAll('.record').forEach((button) => {
+        const role = button.dataset.live || button.dataset.import;
+        button.disabled = busy || (role === 'user' && !state.clips.expert);
+    });
+    $('expert-name').disabled = $('expert-library').disabled = busy;
+    $('play').disabled = $('scrub').disabled = busy || !state.clips.expert;
+}
+
+function draw(role) {
+    const canvas = $(role+'-canvas');
+    const rect = canvas.getBoundingClientRect();
+    const dpi = window.devicePixelRatio || 1;
+    const width = rect.width, height = rect.height;
+    if (canvas.width !== Math.round(width*dpi) || canvas.height !== Math.round(height*dpi)) {
+        canvas.width = Math.round(width*dpi);
+        canvas.height = Math.round(height*dpi);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpi,0,0,dpi,0,0);
+    ctx.clearRect(0,0,width,height);
+    const clip = state.clips[role], index = Number($('scrub').value);
+    const frame = clip ? clip.frames[index] : emptyPose;
+    const scale = Math.min(height*.37,width*.21);
+    const p = frame.map(point => point && [width*.5+point[0]*scale,height*.69+point[1]*scale]);
+    const color = clip ? (role==='expert' ? '#168579' : '#4668ba') : '#bfccd9';
+    const highlighted = activeJoint;
+    ctx.lineWidth = clip ? 4 : 3;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = color;
+    for (const [a,b] of edges) {
+        if (!p[a] || !p[b]) continue;
+        ctx.beginPath(); ctx.moveTo(...p[a]); ctx.lineTo(...p[b]); ctx.stroke();
+    }
+    p.forEach((point,i) => {
+        if (!point) return;
+        ctx.beginPath(); ctx.arc(...point,i===highlighted ? 7 : (i===8 ? 7 : 4),0,2*Math.PI);
+        ctx.fillStyle = i===highlighted ? '#d15c37' : color; ctx.fill();
+        if (i===highlighted) {
+            ctx.beginPath(); ctx.arc(...point,10,0,2*Math.PI); ctx.lineWidth=1.5;
+            ctx.strokeStyle='#d15c37'; ctx.stroke();
+        }
+    });
+    const placeholder = $(role+'-empty');
+    placeholder.hidden = !$(role+'-preview').hidden || Boolean(clip && frame.some(Boolean));
+    placeholder.textContent = clip ? '이 구간의 자세를 측정하지 못했습니다.' :
+        (role==='expert' ? '전문가 동작을 기록하세요.' : '전문가 동작을 따라 기록하세요.');
+}
+
+function seek(value) {
+    $('scrub').value = value;
+    $('progress').textContent = Math.round(value/120*100)+'%';
+    roles.forEach(draw);
+}
+
+function node(tag, content, className) {
+    const child = document.createElement(tag);
+    child.textContent = content;
+    if (className) child.className = className;
+    return child;
+}
+
+function armCue(landmark, direction) {
+    const canvas = node('canvas','','arm-cue');
+    canvas.width = 192;
+    canvas.height = 152;
+    canvas.setAttribute('aria-hidden','true');
+    const ctx = canvas.getContext('2d');
+    ctx.scale(2,2);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const side = landmark < 3 ? -1 : 1;
+    const joints = [[48,12],[48+side*9,35],[48+side*13,60]];
+    ctx.strokeStyle = '#74869e';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(...joints[0]);
+    joints.slice(1).forEach(point => ctx.lineTo(...point));
+    ctx.stroke();
+    joints.forEach(([x,y], index) => {
+        ctx.fillStyle = index===landmark%3 ? '#05776a' : '#74869e';
+        ctx.beginPath();
+        ctx.arc(x,y,index===landmark%3 ? 5 : 3,0,2*Math.PI);
+        ctx.fill();
+    });
+    if (direction==='hold') return canvas;
+
+    const elbow = direction==='bend' || direction==='extend';
+    const [x,y] = joints[landmark%3];
+    let tail, head, control;
+    if (elbow) {
+        tail = [x+side*13,y+25];
+        head = [x+side*27,y-4];
+        control = [x+side*31,y+24];
+        if (direction==='extend') [tail,head] = [head,tail];
+    } else {
+        const vectors = {left:[-1,0],right:[1,0],up:[0,-1],down:[0,1],
+            forward:[side*.7,-.7],back:[-side*.7,.7]};
+        const [dx,dy] = vectors[direction];
+        const centerX = x+side*19;
+        const centerY = Math.max(17,Math.min(58,y));
+        tail = [centerX-dx*10,centerY-dy*10];
+        head = [centerX+dx*10,centerY+dy*10];
+        control = tail;
+    }
+    ctx.strokeStyle = '#05776a';
+    ctx.lineWidth = 2.7;
+    ctx.beginPath();
+    ctx.moveTo(...tail);
+    ctx.quadraticCurveTo(...control,...head);
+    ctx.stroke();
+    const angle = Math.atan2(head[1]-control[1],head[0]-control[0]);
+    ctx.beginPath();
+    ctx.moveTo(head[0]-7*Math.cos(angle-.48),head[1]-7*Math.sin(angle-.48));
+    ctx.lineTo(...head);
+    ctx.lineTo(head[0]-7*Math.cos(angle+.48),head[1]-7*Math.sin(angle+.48));
+    ctx.stroke();
+    return canvas;
+}
+
+function feedback() {
+    const container = $('feedback');
+    container.replaceChildren();
+    const result = state.result;
+    $('feedback-empty').hidden = Boolean(result);
+    $('feedback-empty').textContent = state.warning || '두 동작을 기록하면 관절별 차이를 볼 수 있습니다.';
+    $('comparison-note').hidden = !result;
+    $('joint-detail').hidden = true;
+    if (!result) return;
+    container.append(node('span','왼팔','arm-column'), node('span','오른팔','arm-column'));
+    result.rows.forEach(row => {
+        const kind = row.landmark % 3;
+        const card = node('button','','joint');
+        card.setAttribute('aria-pressed',String(row.landmark===activeJoint));
+        card.setAttribute('aria-label',row.name);
+        card.append(node('strong',jointLabels[kind]));
+        const usedPoints = '비교에 사용한 지점 '+row.used_frames+'/'+result.sample_count;
+        if (row.mean===undefined) {
+            card.append(node('small','비교에 필요한 자세 데이터 부족'));
+            card.disabled = true;
+            card.title = usedPoints;
+        } else {
+            const guidance = node('div','','arm-guidance');
+            guidance.append(armCue(row.landmark,row.direction),node('span',row.instruction,'cue'));
+            card.append(guidance);
+            card.setAttribute('aria-label',row.name+' · '+row.instruction);
+            card.title = row.instruction+' · '+usedPoints;
+            card.addEventListener('click', () => {
+                stopPlayback();
+                activeJoint = row.landmark;
+                seek(row.example_frame);
+                $('joint-detail').hidden = false;
+                $('joint-detail').textContent = row.name+' · '+row.instruction;
+                container.querySelectorAll('.joint').forEach(el => el.setAttribute('aria-pressed',String(el===card)));
+            });
+        }
+        container.append(card);
+    });
+}
+
+function stopPlayback() {
+    if (playbackFrame !== null) cancelAnimationFrame(playbackFrame);
+    playbackFrame = null;
+    $('play').textContent = '▶ 재생';
+    $('play').setAttribute('aria-label','동작 재생');
+}
+
+function updateSessionOptions() {
+    const folder = sessionFolders.get($('session-folder').value);
+    const session = $('session');
+    session.replaceChildren(...(folder?.entries || []).map(entry => new Option(entry.name, entry.id)));
+    if (!folder) session.add(new Option('사용 가능한 세션 없음', ''));
+    session.disabled = $('import-submit').disabled = !folder;
+}
+
+function showSessionFolders(entries) {
+    const folders = $('session-folder');
+    const previous = folders.value;
+    sessionFolders = new Map();
+    for (const entry of entries) {
+        const id = entry.source+':'+entry.folder;
+        if (!sessionFolders.has(id)) {
+            sessionFolders.set(id, {label:entry.folder_label, entries:[]});
+        }
+        sessionFolders.get(id).entries.push(entry);
+    }
+    const sorted = [...sessionFolders].sort((a,b) => a[1].label.localeCompare(b[1].label,'ko',{numeric:true}));
+    folders.replaceChildren(...sorted.map(([id, folder]) => new Option(folder.label, id)));
+    if (sessionFolders.has(previous)) folders.value = previous;
+    if (!entries.length) folders.add(new Option('사용 가능한 폴더 없음', ''));
+    folders.disabled = !entries.length;
+    updateSessionOptions();
+}
+
+function play(timestamp) {
+    const clip = state.clips.user || state.clips.expert;
+    const duration = clip.duration_s*1000;
+    const progress = (Math.max(0,timestamp-beginTime)%duration)/duration;
+    seek(Math.round(progress*120));
+    playbackFrame = requestAnimationFrame(play);
+}
+
+function startPlayback() {
+    const clip = state.clips.user || state.clips.expert;
+    if (!clip || playbackFrame !== null) return;
+    const frame = Number($('scrub').value);
+    beginTime = performance.now() - (frame===120 ? 0 : frame/120*clip.duration_s*1000);
+    $('play').textContent = 'Ⅱ 일시 정지';
+    $('play').setAttribute('aria-label','일시 정지');
+    playbackFrame = requestAnimationFrame(play);
+}
+
+async function refresh(autoplay = true) {
+    const requested = mode;
+    const updated = await api('/api/state?mode='+requested);
+    if (requested!==mode) return;
+    state = updated;
+    roles.forEach(role => {
+        const clip = state.clips[role];
+        const info = $(role+'-info');
+        info.textContent = clip ? [clip.saved_name, clip.duration_s.toFixed(1)+'초 재생'].filter(Boolean).join(' · ') :
+            (role==='expert' ? '기준 동작' : '따라 한 동작');
+        info.title = clip?.saved_name || '';
+    });
+    const library = $('expert-library');
+    const recordings = state.experts || [];
+    const placeholder = node('option','저장한 기록 불러오기');
+    placeholder.value = '';
+    placeholder.disabled = true;
+    library.replaceChildren(placeholder, ...recordings.map(recording => {
+        const time = new Date(recording.saved_at*1000).toLocaleString();
+        const option = node('option',recording.name+' · '+time);
+        option.value = recording.id;
+        return option;
+    }));
+    library.value = '';
+    library.hidden = !recordings.length;
+    activeJoint = null;
+    stopPlayback(); seek(0); feedback(); buttons();
+    if (autoplay && !busy) startPlayback();
+}
+
+async function launch(body) {
+    if (body.role === 'expert') body.save_name = $('expert-name').value.trim();
+    busy = true; buttons(); stopPlayback(); setStatus('기록을 준비 중입니다.');
+    try {
+        await api('/api/start',body);
+    } catch (err) {
+        busy = false; buttons(); setStatus(err.message,true);
+    }
+}
+
+async function poll() {
+    try {
+        const job = await api('/api/status');
+        if (job.running && !busy) stopPlayback();
+        busy = job.running;
+        buttons();
+        roles.forEach(role => {
+            const image = $(role+'-preview');
+            const newImage = busy && job.mode===mode && job.role===role && job.preview;
+            if (newImage) {
+                image.src = 'data:image/jpeg;base64,'+job.preview;
+                image.hidden = false;
+                $(role+'-empty').hidden = true;
+            } else if (!image.hidden) {
+                image.hidden = true;
+                image.removeAttribute('src');
+                draw(role);
+            }
+        });
+        if (busy) setStatus(job.message,false,true);
+        else if (revision!==job.revision) {
+            revision = job.revision;
+            setStatus(job.message,Boolean(job.error));
+            await refresh(!job.error);
+        }
+    } catch (err) {
+        setStatus(err.message,true);
+    } finally {
+        window.setTimeout(poll,500);
+    }
+}
+
+document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', async () => {
+    if (mode===button.dataset.mode) return;
+    stopPlayback();
+    mode = button.dataset.mode;
+    state = {clips:{}};
+    $('expert-library').hidden = true;
+    buttons();
+    $('mode-note').textContent = modes[mode][0];
+    $('mode-measure').textContent = modes[mode][1];
+    setStatus('');
+    try { await refresh(); } catch (err) { setStatus(err.message,true); }
+}));
+document.querySelectorAll('[data-live]').forEach(button => button.addEventListener('click', () =>
+    launch({mode,role:button.dataset.live,source:'live'})));
+document.querySelectorAll('[data-import]').forEach(button => button.addEventListener('click', async () => {
+    importRole = button.dataset.import;
+    try {
+        const sessions = await api('/api/sessions?mode='+mode);
+        showSessionFolders(sessions);
+        $('import').showModal();
+    } catch (err) { setStatus(err.message,true); }
+}));
+$('close-import').addEventListener('click', () => $('import').close());
+$('session-folder').addEventListener('change', updateSessionOptions);
+$('expert-library').addEventListener('change', async (event) => {
+    const library = event.target;
+    const recording_id = library.value;
+    library.value = '';
+    busy = true; buttons(); stopPlayback();
+    try {
+        await api('/api/select-expert', { mode, recording_id });
+    } catch (err) {
+        busy = false; buttons(); setStatus(err.message,true);
+    }
+});
+$('import-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    $('import').close();
+    launch({mode,role:importRole,source:'session',name:$('session').value,
+        start:Number($('start').value),end:Number($('end').value)});
+});
+$('settings').addEventListener('click', event => {
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault();
+        window.open('/settings','motion-settings','popup,width=740,height=760');
+    }
+});
+$('cancel').addEventListener('click', async () => {
+    $('cancel').disabled = true;
+    try { await api('/api/stop',{}); } catch (err) { setStatus(err.message,true); }
+});
+$('scrub').addEventListener('input', event => { stopPlayback(); seek(Number(event.target.value)); });
+$('play').addEventListener('click', () => {
+    if (playbackFrame === null) startPlayback();
+    else stopPlayback();
+});
+const observer = new ResizeObserver(() => roles.forEach(draw));
+roles.forEach(role => observer.observe($(role+'-canvas')));
+poll();

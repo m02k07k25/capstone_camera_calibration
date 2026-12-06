@@ -5,7 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from capstone_imu.core.imu_smpl24 import INPUT_SIZE, JOINT_COUNT, OUTPUT_SIZE, ROTATION_SIZE
+from capstone_imu.core.imu_smpl24 import (INPUT_SIZE, JOINT_COUNT, OUTPUT_SIZE, ROTATION_SIZE,
+                                         matrix_to_rotation_6d,rotation_6d_to_matrix)
 
 
 DEFAULT_DILATIONS = (1, 2, 4, 8, 16, 32)
@@ -87,3 +88,38 @@ class IMUSMPL24TCN(nn.Module):
         value = self.blocks(value)
         value = self.output_projection(value).transpose(1, 2)
         return value.reshape(features.shape[0], features.shape[1], JOINT_COUNT, ROTATION_SIZE)
+
+
+class IMUSMPL24GeometryTCN(IMUSMPL24TCN):
+    """Learned framewise relative-orientation branch alongside the temporal branch.
+
+    Every output remains a neural prediction. Relative rotations computed from
+    measured inputs are additional input features; no measured rotation replaces
+    an output rotation, and no target label is used during inference.
+    """
+    architecture='imu_smpl24_geometry_tcn_6d'
+    PAIRS=((6,7),(7,0),(0,1),(1,2),(7,3),(3,4),(4,5))
+
+    def __init__(self,input_mean,input_std,**kwargs):
+        super().__init__(**kwargs)
+        self.register_buffer('geometry_input_mean',torch.as_tensor(input_mean,dtype=torch.float32).reshape(1,1,8,12))
+        self.register_buffer('geometry_input_std',torch.as_tensor(input_std,dtype=torch.float32).reshape(1,1,8,12).clamp_min(1e-3))
+        self.geometry_projection=nn.Sequential(nn.Linear(96,self.channels),nn.GELU(),nn.Linear(self.channels,OUTPUT_SIZE))
+        # A warm-start begins with exactly the pretrained temporal prediction.
+        nn.init.zeros_(self.geometry_projection[-1].weight)
+        nn.init.zeros_(self.geometry_projection[-1].bias)
+
+    def geometry_features(self,features):
+        x=features.reshape(*features.shape[:2],8,12)
+        raw=x*self.geometry_input_std+self.geometry_input_mean
+        rotations=rotation_6d_to_matrix(raw[...,6:12])
+        relation=[rotations[:,:,6]]
+        for a,b in self.PAIRS:
+            relation.append(rotations[:,:,a].transpose(-1,-2)@rotations[:,:,b])
+        relative=matrix_to_rotation_6d(torch.stack(relation,dim=2)).flatten(-2)
+        return torch.cat((x[...,:6].flatten(-2),relative),dim=-1)
+
+    def forward(self,features):
+        temporal=super().forward(features)
+        geometry=self.geometry_projection(self.geometry_features(features))
+        return temporal+geometry.reshape_as(temporal)

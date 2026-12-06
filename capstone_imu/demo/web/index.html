@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Motion Coach · 동작 비교</title><link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script>
+</head>
+<body>
+  <header class="top"><div class="top-inner">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">M</span>Motion Coach</a>
+    <a class="settings-link" id="settings" href="/settings" target="motion-settings">설정 <span aria-hidden="true">↗</span></a>
+  </div></header>
+  <main>
+    <section class="heading">
+      <div><h1>동작 비교</h1><p>전문가 동작을 기록한 뒤 같은 동작을 따라 해 보세요.</p></div>
+      <div class="mode-picker" role="group" aria-label="입력 모드">
+        <button data-mode="imu" aria-pressed="true">IMU</button>
+        <button data-mode="mono" aria-pressed="false">카메라 1대</button>
+        <button data-mode="stereo" aria-pressed="false">카메라 2대</button>
+      </div>
+    </section>
+    <div class="stage-note"><span id="mode-note">IMU 8개 · 카메라 없이 기록</span><span id="mode-measure">3D 자세 추정</span></div>
+    <section class="takes" aria-label="비교 영상">
+      <article class="take expert">
+        <div class="take-heading"><h2><span class="take-dot"></span>전문가</h2><span id="expert-info" class="take-info">기준 동작</span></div>
+        <div class="viewport"><canvas id="expert-canvas" width="520" height="232" aria-label="전문가 자세"></canvas><img id="expert-preview" alt="전문가 카메라 미리보기" hidden><p id="expert-empty">전문가 동작을 기록하세요.</p></div>
+        <div class="expert-recordings">
+          <label for="expert-name">저장 이름</label>
+          <input id="expert-name" maxlength="60" placeholder="예: 어깨 들어 올리기">
+          <select id="expert-library" aria-label="저장한 전문가 기록 불러오기" hidden></select>
+        </div>
+        <div class="take-actions"><button class="record primary" data-live="expert">전문가 기록</button><button class="subtle record" data-import="expert">세션 불러오기</button></div>
+      </article>
+      <article class="take user">
+        <div class="take-heading"><h2><span class="take-dot"></span>사용자</h2><span id="user-info" class="take-info">따라 한 동작</span></div>
+        <div class="viewport"><canvas id="user-canvas" width="520" height="232" aria-label="사용자 자세"></canvas><img id="user-preview" alt="사용자 카메라 미리보기" hidden><p id="user-empty">전문가 동작을 따라 기록하세요.</p></div>
+        <div class="take-actions"><button class="record primary" data-live="user" disabled>사용자 기록</button><button class="subtle record" data-import="user" disabled>세션 불러오기</button></div>
+      </article>
+    </section>
+    <section class="control" aria-label="동작 재생">
+      <button id="play" aria-label="동작 재생" disabled>▶ <span>재생</span></button>
+      <input id="scrub" type="range" min="0" max="120" value="0" aria-label="동작 진행률" disabled>
+      <span id="progress">0%</span>
+    </section>
+    <div id="status" class="status" role="status" hidden><span id="status-text"></span><button id="cancel" class="subtle">기록 취소</button></div>
+    <section class="feedback" aria-labelledby="feedback-title">
+      <h2 id="feedback-title">자세 피드백</h2>
+      <div id="feedback-empty" class="feedback-empty">두 동작을 기록하면 관절별 차이를 볼 수 있습니다.</div>
+      <div id="feedback" class="feedback-grid"></div>
+      <p id="comparison-note" class="comparison-note" hidden>동작 시작을 맞춘 뒤 같은 진행률을 비교합니다. 화살표는 카드가 가리키는 장면에서 움직일 방향입니다.</p>
+      <p id="joint-detail" class="joint-detail" aria-live="polite" hidden></p>
+    </section>
+  </main>
+  <dialog id="import">
+    <form id="import-form">
+      <div class="dialog-title"><h2>세션 불러오기</h2><button class="subtle" type="button" id="close-import" aria-label="닫기">✕</button></div>
+      <label>폴더<select id="session-folder" required></select></label>
+      <label>수집 세션<select id="session" required></select></label>
+      <div class="form-pair"><label>시작 (초)<input id="start" type="number" step=".1" min="0" value="3" required></label>
+        <label>끝 (초)<input id="end" type="number" step=".1" min="1" value="11" required></label></div>
+      <p class="form-note">동작 한 번에 해당하는 구간을 선택하세요.</p>
+      <button id="import-submit" class="primary" type="submit">가져오기</button>
+    </form>
+  </dialog>
+</body>
+</html>

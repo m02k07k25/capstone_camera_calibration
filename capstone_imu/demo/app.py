@@ -1,0 +1,336 @@
+"""Serve the coaching demo on the laptop's loopback address."""
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import threading
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+import webbrowser
+
+import numpy as np
+
+from .capture import (ML, CONFIG, SESSION_DIR, IMU_MODEL, IMU_CALIBRATION, CAMERA_MODEL,
+                      configure_cpu, imu_clip, camera_clip, live_clip)
+from .motion import Clip, align_motion_start, clip_payload, compare
+from config.settings import load_config, write_json
+
+ASSETS = Path(__file__).with_name('web')
+MODES = {'imu', 'mono', 'stereo'}
+ROLES = {'expert', 'user'}
+EXPERT_ID = re.compile(r'[0-9a-f]{32}')
+LEGACY_EXPERT_ID = '0' * 32
+STATIC_FILES = {
+    '/': ('index.html','text/html; charset=utf-8'),
+    '/settings': ('settings.html','text/html; charset=utf-8'),
+    '/ui.css': ('ui.css','text/css; charset=utf-8'),
+    '/ui.js': ('ui.js','text/javascript; charset=utf-8'),
+    '/settings.js': ('settings.js','text/javascript; charset=utf-8'),
+}
+
+
+def defaults():
+    config = load_config(CONFIG)
+    cams = config['cameras']
+    return dict(duration_s=8., serial_port=config['gateway']['port'],
+        camera_a=cams['a'],camera_b=cams['b'],camera_backend=cams['backend'] if sys.platform=='win32' else 'auto',
+        mono_width=640,mono_height=480,stereo_width=cams['width'],stereo_height=cams['height'],
+        stereo_calibration='',camera_model=str(CAMERA_MODEL),
+        imu_model=str(IMU_MODEL),imu_calibration=str(IMU_CALIBRATION))
+
+
+def validate_settings(data):
+    expected = defaults()
+    if set(data)!=set(expected):
+        raise ValueError('설정 항목이 올바르지 않습니다.')
+    for key, value in data.items():
+        if key=='duration_s':
+            if isinstance(value,bool) or not isinstance(value,(int,float)) or not 3<=value<=25:
+                raise ValueError('동작 기록 길이는 3~25초로 지정하세요.')
+        elif isinstance(expected[key],int):
+            lower = 0 if key in ('camera_a','camera_b') else 160
+            if type(value) is not int or not lower<=value<=4096:
+                raise ValueError(f'장치 번호 또는 해상도가 잘못되었습니다: {key}')
+        elif not isinstance(value,str) or (not value.strip() and key!='stereo_calibration') or len(value)>4096:
+            raise ValueError(f'설정값이 비어 있거나 잘못되었습니다: {key}')
+    if data['camera_backend'] not in ('auto','dshow','msmf'):
+        raise ValueError('카메라 연결 방식을 확인하세요.')
+    return data
+
+
+class Demo:
+    def __init__(self, directory, sessions):
+        self.directory = directory
+        self.sessions = sessions
+        directory.mkdir(parents=True,exist_ok=True)
+        self.settings_path = directory/'settings.json'
+        user_settings = json.loads(self.settings_path.read_text(encoding='utf-8')) if self.settings_path.exists() else {}
+        self.settings = validate_settings({**defaults(),**user_settings})
+        self.lock = threading.Lock()
+        self.job = dict(running=False, message='', revision=0)
+        self.stop = threading.Event()
+        self.worker = None
+
+    def path(self, mode, role):
+        return self.directory/f'{mode}_{role}.npz'
+
+    def expert_directory(self, mode):
+        return self.directory/'experts'/mode
+
+    def expert_recordings(self, mode):
+        recordings = []
+        for path in self.expert_directory(mode).glob('*.npz'):
+            if EXPERT_ID.fullmatch(path.stem):
+                with np.load(path, allow_pickle=False) as data:
+                    name = json.loads(str(data['metadata']))['saved_name']
+                recordings.append(dict(id=path.stem, name=name, saved_at=path.stat().st_mtime))
+        return sorted(recordings, key=lambda recording: recording['saved_at'], reverse=True)
+
+    def select_expert(self, mode, recording_id):
+        if mode not in MODES or not isinstance(recording_id, str) or not EXPERT_ID.fullmatch(recording_id):
+            raise ValueError('불러올 전문가 기록을 선택하세요.')
+        with self.lock:
+            if self.job['running']:
+                raise ValueError('기록과 분석이 끝난 뒤 전문가 기록을 불러오세요.')
+            path = self.expert_directory(mode)/f'{recording_id}.npz'
+            if not path.is_file():
+                raise ValueError('저장된 전문가 기록을 찾을 수 없습니다.')
+            clip = Clip.load(path)
+            clip.save(self.path(mode, 'expert'))
+            self.job.update(message=f'「{clip.saved_name}」을 불러왔습니다.', error=None,
+                            revision=self.job['revision']+1)
+
+    def save_expert(self, mode, clip, save_name):
+        archive = self.expert_directory(mode)
+        archive.mkdir(parents=True, exist_ok=True)
+        legacy = archive/f'{LEGACY_EXPERT_ID}.npz'
+        active = self.path(mode, 'expert')
+        if active.is_file() and not legacy.exists():
+            previous = Clip.load(active)
+            if previous.saved_name is None:
+                previous.saved_name = previous.label
+                previous.save(legacy)
+        clip.saved_name = save_name or clip.label
+        clip.save(archive/f'{uuid4().hex}.npz')
+        clip.save(active)
+
+    def sessions_for(self, mode):
+        files = {'imu':('imu_raw.csv',), 'mono':('camera_a.avi','camera_a_frames.csv'),
+                 'stereo':('camera_a.avi','camera_a_frames.csv','camera_b.avi','camera_b_frames.csv')}[mode]
+        sessions = {}
+        for source, root in (('collected', self.sessions), ('demo', self.directory/'recordings')):
+            for metadata in root.rglob('session.json'):
+                folder = metadata.parent
+                if folder != root and metadata.is_file() and all((folder/name).is_file() for name in files):
+                    relative = folder.relative_to(root).as_posix()
+                    sessions[f'{source}:{relative}'] = folder
+        return sessions
+
+    def session_catalog(self, mode):
+        entries = []
+        for session_id in self.sessions_for(mode):
+            source, relative = session_id.split(':', 1)
+            path = PurePosixPath(relative)
+            root = 'recordings' if source == 'demo' else self.sessions.resolve().name
+            entries.append(dict(id=session_id, name=path.name, source=source,
+                                folder=path.parent.as_posix() if path.parent.parts else '',
+                                folder_label='/'.join((root, *path.parent.parts))))
+        return sorted(entries, key=lambda entry: entry['name'], reverse=True)
+
+    def state(self, mode):
+        files = {role:self.path(mode,role) for role in ROLES}
+        clips = {role:Clip.load(path) for role,path in files.items() if path.is_file()}
+        if set(clips) == ROLES and clips['expert'].signature == clips['user'].signature:
+            clips = {role: align_motion_start(clip) for role, clip in clips.items()}
+        payload = {role:clip_payload(clip) for role,clip in clips.items()}
+        result, warning = None, None
+        if set(clips)==ROLES:
+            try:
+                result = compare(clips['expert'],clips['user'])
+            except ValueError as error:
+                warning = str(error)
+        return dict(clips=payload, result=result, warning=warning, experts=self.expert_recordings(mode))
+
+    def save_settings(self, data):
+        changed = validate_settings(data)
+        with self.lock:
+            if self.job['running']:
+                raise ValueError('기록과 분석이 끝난 뒤 설정을 저장하세요.')
+            write_json(self.settings_path,changed)
+            self.settings = changed
+
+    def begin(self, mode, role, source, name=None, start=None, end=None, save_name=None):
+        if mode not in MODES or role not in ROLES or source not in ('live','session'):
+            raise ValueError('지원하지 않는 입력 모드 또는 기록 종류입니다.')
+        if save_name is not None:
+            if (role != 'expert' or not isinstance(save_name, str) or len(save_name) > 60
+                    or any(ord(char) < 32 for char in save_name)):
+                raise ValueError('전문가 기록 이름을 한 줄로 60자 이내로 입력하세요.')
+            save_name = save_name.strip()
+        session = None
+        if source=='session':
+            if not isinstance(name, str):
+                raise ValueError('사용 가능한 세션을 선택하세요.')
+            sessions = self.sessions_for(mode)
+            session = sessions.get(name) or sessions.get(f'collected:{name}') or sessions.get(f'demo:{name}')
+            if session is None:
+                raise ValueError('사용 가능한 세션을 선택하세요.')
+            if (not isinstance(start,(int,float)) or not isinstance(end,(int,float))
+                or not all(map(math.isfinite,(start,end))) or not 0<=start<end<=600 or not 1<=end-start<=25):
+                raise ValueError('세션의 1~25초 구간을 지정하세요.')
+        with self.lock:
+            if self.job['running']:
+                raise ValueError('다른 기록을 처리 중입니다.')
+            settings = deepcopy(self.settings)
+            self.stop = threading.Event()
+            self.job.update(running=True,message='기록을 준비 중입니다.',mode=mode,role=role,error=None,preview=None)
+            self.worker = threading.Thread(target=self.run_take,
+                args=(mode,role,session,start,end,settings,save_name),daemon=True)
+            self.worker.start()
+
+    def run_take(self, mode, role, session, start, end, settings, save_name=None):
+        def status(message, preview=None):
+            if self.stop.is_set():
+                raise InterruptedError('기록을 취소했습니다.')
+            with self.lock:
+                self.job['message'] = message
+                self.job['preview'] = preview
+
+        error = None
+        try:
+            if session is None:
+                clip = live_clip(mode,settings,self.directory/'recordings',status,self.stop)
+            elif mode=='imu':
+                clip = imu_clip(session,start,end,settings,status)
+            else:
+                clip = camera_clip(session,start,end,mode,settings,status)
+            # Only commit after the complete take can be rendered.
+            clip_payload(clip)
+            status('기록을 저장 중입니다.')
+            if role == 'expert':
+                self.save_expert(mode, clip, save_name)
+            else:
+                clip.save(self.path(mode, role))
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+        finally:
+            with self.lock:
+                self.job.update(running=False,message=error or '기록을 저장했습니다.',
+                                error=error, preview=None, revision=self.job['revision']+1)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def respond(self, body, status=200, content_type='application/json; charset=utf-8'):
+        if isinstance(body,(dict,list)):
+            body = json.dumps(body,ensure_ascii=False,allow_nan=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type',content_type)
+        self.send_header('Content-Length',str(len(body)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def allow_host(self):
+        if self.headers.get('Host') not in self.server.local_hosts:
+            self.respond({'error':'로컬 주소로 접속하세요.'},403)
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.allow_host():
+            return
+        url = urlsplit(self.path)
+        if url.path in STATIC_FILES:
+            name, content_type = STATIC_FILES[url.path]
+            self.respond((ASSETS/name).read_bytes(),content_type=content_type)
+            return
+        app = self.server.app
+        mode = parse_qs(url.query).get('mode',['imu'])[0]
+        try:
+            if mode not in MODES:
+                raise ValueError('입력 모드가 잘못되었습니다.')
+            if url.path=='/api/status':
+                with app.lock:
+                    output = dict(app.job)
+            elif url.path=='/api/settings':
+                output = app.settings
+            elif url.path=='/api/state':
+                output = app.state(mode)
+            elif url.path=='/api/sessions':
+                output = app.session_catalog(mode)
+            else:
+                self.respond({'error':'페이지를 찾을 수 없습니다.'},404)
+                return
+            self.respond(output)
+        except (ValueError,OSError) as error:
+            self.respond({'error':str(error)},400)
+
+    def do_POST(self):
+        if not self.allow_host():
+            return
+        origin = self.headers.get('Origin')
+        if origin is not None and origin!=f"http://{self.headers.get('Host')}":
+            self.respond({'error':'로컬 화면에서 요청하세요.'},403)
+            return
+        try:
+            size = int(self.headers.get('Content-Length','0'))
+            if self.headers.get_content_type()!='application/json' or not 0<size<=16384:
+                raise ValueError('요청 형식이 잘못되었습니다.')
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data,dict):
+                raise ValueError('요청 값은 객체여야 합니다.')
+            app = self.server.app
+            if self.path=='/api/start':
+                app.begin(**data)
+            elif self.path=='/api/select-expert':
+                app.select_expert(**data)
+            elif self.path=='/api/settings':
+                app.save_settings(data)
+            elif self.path=='/api/stop':
+                app.stop.set()
+            else:
+                self.respond({'error':'요청 경로가 잘못되었습니다.'},404)
+                return
+            self.respond({'ok':True})
+        except (ValueError,TypeError,OSError) as error:
+            self.respond({'error':str(error)},400)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port',type=int,default=8765)
+    parser.add_argument('--output',type=Path,default=ML/'outputs/motion_feedback')
+    parser.add_argument('--sessions',type=Path,default=SESSION_DIR)
+    parser.add_argument('--open',action='store_true',help='Open the local demo in a browser')
+    args = parser.parse_args()
+    configure_cpu()
+    app = Demo(args.output,args.sessions)
+    with ThreadingHTTPServer(('127.0.0.1',args.port),Handler) as server:
+        server.app = app
+        port = server.server_port
+        server.local_hosts = {f'127.0.0.1:{port}',f'localhost:{port}'}
+        url = f'http://127.0.0.1:{port}/'
+        print(f'Motion Coach · {url}',flush=True)
+        if args.open:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            app.stop.set()
+            if app.worker is not None:
+                app.worker.join(timeout=12.)
+
+
+if __name__=='__main__':
+    main()

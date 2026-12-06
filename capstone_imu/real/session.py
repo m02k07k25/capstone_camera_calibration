@@ -22,6 +22,18 @@ ACCEL_MG_PER_LSB = {2: 0.061, 4: 0.122, 8: 0.244, 16: 0.488}
 RAW_LIMIT = 32767
 
 
+def index_session_folders(root: Path) -> dict[str, Path]:
+    """Find raw collection sessions by the names used by split and label files."""
+    sessions = {}
+    for folder in root.rglob('session_*'):
+        if not folder.is_dir():
+            continue
+        if folder.name in sessions:
+            raise ValueError(f'Duplicate session ID {folder.name}: {sessions[folder.name]} and {folder}')
+        sessions[folder.name] = folder
+    return sessions
+
+
 @dataclass
 class NodeStream:
     node_id: int

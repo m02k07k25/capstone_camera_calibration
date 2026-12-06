@@ -1,0 +1,168 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from capstone_imu.demo.motion import Clip, align_motion_start, clip_payload, compare
+from capstone_imu.demo.app import Demo
+from capstone_imu.real.session import index_session_folders
+
+
+class MotionDemoTests(unittest.TestCase):
+    @staticmethod
+    def clip(points, mode='stereo', valid=None):
+        times = np.linspace(0,2,61)
+        points = np.repeat(np.asarray(points,dtype=float)[None],len(times),axis=0)
+        if valid is None:
+            valid = np.ones(points.shape[:2],dtype=bool)
+        return Clip(mode,'same camera calibration','sample',times,points,valid)
+
+    def setUp(self):
+        self.pose = [[1,-1,0],[2,-1,0],[3,-1,0],[-1,-1,0],[-1,0,0],[-1,1,0],
+                     [.5,0,0],[-.5,0,0],[0,-1.7,0]]
+
+    def test_same_elevation_can_have_different_arm_direction(self):
+        reference = self.clip(self.pose)
+        changed = [point[:] for point in self.pose]
+        changed[1:3] = [[1,-1,1],[1,-1,2]]
+        result = compare(reference,self.clip(changed))
+        self.assertEqual(result['rows'][0]['mean'],0.)
+        self.assertEqual(result['rows'][0]['direction_mean'],90.)
+        self.assertNotEqual(result['rows'][0]['direction'], 'hold')
+
+    def test_comparison_aligns_delayed_motion_and_ignores_clipped_beginning(self):
+        def take(leading, duration, invalid_before=0.):
+            t = np.linspace(0., 8., 401)
+            p = np.repeat(np.asarray(self.pose, dtype=float)[None], len(t), axis=0)
+            progress = np.clip((t-leading)/duration, 0., 1.)
+            theta = np.radians(105*np.sin(np.pi*progress))
+            delta = np.stack((np.sin(theta), np.cos(theta), np.zeros(len(theta))), axis=1)
+            p[:,1] = p[:,0] + delta
+            p[:,2] = p[:,0] + 2*delta
+            valid = np.broadcast_to((t>=invalid_before)[:,None], p.shape[:2]).copy()
+            return Clip('stereo', 'same', 'sample', t, p, valid)
+
+        expert, user = take(.5, 4.), take(2.5, 3., 1.5)
+        a, b = align_motion_start(expert), align_motion_start(user)
+        self.assertTrue(a.valid[0].all() and b.valid[0].all())
+        self.assertGreater(b.times[0] - a.times[0], 1.5)
+        initial_error = compare(expert, user)['rows'][0]['mean']
+        aligned_error = compare(a, b)['rows'][0]['mean']
+        self.assertLess(aligned_error, initial_error / 3)
+        self.assertEqual(expert.times[0], 0.)
+
+    def test_missing_landmarks_do_not_score_as_a_detected_pose(self):
+        reference = self.clip(self.pose)
+        valid = reference.valid.copy()
+        valid[1:,2] = False
+        result = compare(reference,self.clip(self.pose,valid=valid))
+        rows = {row['landmark']: row for row in result['rows']}
+        self.assertNotIn('mean', rows[1])
+        self.assertNotIn('mean', rows[2])
+        self.assertLess(rows[2]['used_frames'], result['sample_count'])
+        self.assertEqual(rows[0]['mean'], 0.)
+
+    def test_wrist_position_is_relative_to_torso_in_both_camera_modes(self):
+        theta = np.radians(35)
+        transform = np.array([[np.cos(theta), -np.sin(theta), 0],
+                              [np.sin(theta), np.cos(theta), 0], [0, 0, 1]])
+        expert = np.asarray(self.pose, dtype=float)
+        user = expert.copy()
+        user[2, 0] += .25
+        user = (user @ transform.T) * 2 + [7, 12, 4]
+        for mode, dimensions, scale, value, unit in (
+            ('mono', 2, 1, .25, 'torso'), ('stereo', 3, 1000, 25, 'cm'), ('imu', 3, 1, 25, 'cm'),
+        ):
+            with self.subTest(mode=mode):
+                result = compare(self.clip(expert[:, :dimensions]*scale, mode),
+                                 self.clip(user[:, :dimensions]*scale, mode))
+                self.assertEqual([row['landmark'] for row in result['rows']], [0, 3, 1, 4, 2, 5])
+                left, right = result['rows'][-2:]
+                self.assertEqual(left['mean'], value)
+                self.assertEqual(left['example_difference'], value)
+                self.assertEqual(left['unit'], unit)
+                self.assertEqual(right['mean'], 0.)
+                self.assertEqual(left['direction'], 'right')
+
+    def test_replay_places_right_shoulder_on_screen_right(self):
+        points = np.asarray(self.pose)
+        for mode, coordinates in (
+            ('mono', points[:, :2]), ('stereo', points), ('imu', points[:, [2, 0, 1]]),
+        ):
+            with self.subTest(mode=mode):
+                clip = self.clip(coordinates, mode)
+                original = clip.points.copy()
+                frame = clip_payload(clip)['frames'][0]
+                self.assertGreater(frame[3][0], frame[0][0])
+                np.testing.assert_array_equal(clip.points, original)
+
+    def test_session_folders_distinguish_matching_names_and_filter_input_mode(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            demo = Demo(root/'demo', root/'sessions')
+            first = demo.sessions/'재활'/'11월'/'session_same'
+            second = demo.sessions/'평가'/'session_same'
+            local = demo.directory/'recordings'/'세션'
+            for folder in (first, second, local):
+                folder.mkdir(parents=True)
+                (folder/'session.json').touch()
+                (folder/'imu_raw.csv').touch()
+            for name in ('camera_a.avi', 'camera_a_frames.csv'):
+                (second/name).touch()
+            entries = {entry['id']: entry for entry in demo.session_catalog('imu')}
+            self.assertEqual(len(entries), 3)
+            self.assertEqual(entries['collected:재활/11월/session_same']['folder'], '재활/11월')
+            self.assertEqual(entries['collected:재활/11월/session_same']['folder_label'], 'sessions/재활/11월')
+            self.assertEqual(entries['demo:세션']['folder'], '')
+            self.assertEqual(entries['demo:세션']['folder_label'], 'recordings')
+            self.assertEqual([entry['id'] for entry in demo.session_catalog('mono')], ['collected:평가/session_same'])
+            with patch('capstone_imu.demo.app.imu_clip', return_value=self.clip(self.pose, 'imu')) as capture:
+                demo.begin('imu', 'expert', 'session', name='collected:재활/11월/session_same', start=3, end=5)
+                demo.worker.join(5)
+                self.assertFalse(demo.worker.is_alive())
+                self.assertIsNone(demo.job['error'])
+                self.assertEqual(capture.call_args.args[0], first)
+
+    def test_training_resolves_nested_session_id_and_rejects_duplicates(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            nested = root/'train_data'/'session_same'
+            nested.mkdir(parents=True)
+            self.assertEqual(index_session_folders(root), {'session_same': nested})
+            (root/'session_same').mkdir()
+            with self.assertRaisesRegex(ValueError, 'Duplicate session ID session_same'):
+                index_session_folders(root)
+
+    def test_named_expert_recordings_preserve_older_takes_and_reload(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            demo = Demo(directory, directory)
+            original = self.clip(self.pose)
+            np.savez(demo.path('stereo', 'expert'), times=original.times, points=original.points,
+                     valid=original.valid, metadata=json.dumps(dict(
+                         mode=original.mode, signature=original.signature, label=original.label,
+                     )))
+            np.testing.assert_array_equal(Clip.load(demo.path('stereo', 'expert')).points, original.points)
+            with patch('capstone_imu.demo.app.live_clip', side_effect=lambda *_: self.clip(self.pose)):
+                for name in ('어깨 들어 올리기', '팔꿈치 굽히기'):
+                    demo.begin('stereo', 'expert', 'live', save_name=name)
+                    demo.worker.join(5)
+                    self.assertFalse(demo.worker.is_alive())
+                    self.assertIsNone(demo.job['error'])
+
+            restarted = Demo(directory, directory)
+            entries = {recording['name']:recording['id'] for recording in restarted.state('stereo')['experts']}
+            self.assertEqual(set(entries), {'sample', '어깨 들어 올리기', '팔꿈치 굽히기'})
+            self.assertEqual(restarted.state('stereo')['clips']['expert']['saved_name'], '팔꿈치 굽히기')
+            restarted.select_expert('stereo', entries['어깨 들어 올리기'])
+            self.assertEqual(restarted.state('stereo')['clips']['expert']['saved_name'], '어깨 들어 올리기')
+            self.assertEqual(restarted.state('imu')['experts'], [])
+            with self.assertRaises(ValueError):
+                restarted.select_expert('stereo', '../stereo_expert')
+
+
+if __name__ == '__main__':
+    unittest.main()

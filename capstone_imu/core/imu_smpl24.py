@@ -294,6 +294,20 @@ def load_model_checkpoint(path: str | Path, device: torch.device):
             dropout=float(config["dropout"]),
             dilations=tuple(int(value) for value in config["dilations"]),
         ).to(device)
+    elif architecture == 'imu_smpl24_geometry_tcn_6d':
+        from capstone_imu.core.imu_smpl24_tcn import IMUSMPL24GeometryTCN
+        model=IMUSMPL24GeometryTCN(checkpoint['input_mean'],checkpoint['input_std'],
+            input_size=int(config['input_size']),channels=int(config['channels']),
+            dropout=float(config['dropout']),dilations=tuple(int(v) for v in config['dilations'])).to(device)
+    elif architecture == "imu_smpl24_tcn_orientation_fusion":
+        from capstone_imu.core.imu_smpl24_tcn import IMUSMPL24TCN
+        from capstone_imu.core.imu_orientation_fusion import OrientationFusedTCN
+
+        backbone = IMUSMPL24TCN(
+            input_size=int(config["input_size"]), channels=int(config["channels"]),
+            dropout=float(config["dropout"]), dilations=tuple(int(value) for value in config["dilations"]),
+        )
+        model = OrientationFusedTCN(backbone, checkpoint["input_mean"], checkpoint["input_std"]).to(device)
     else:
         raise ValueError(
             f"Unsupported IMU-to-SMPL24 checkpoint architecture: {architecture!r}. "
