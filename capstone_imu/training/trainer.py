@@ -139,13 +139,18 @@ def add_augment_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--aug-mount-deg", type=float, default=0.0, help="Std of random sensor mounting rotation (deg)")
     parser.add_argument("--aug-noise", action="store_true", help="Accel/gyro white noise + per-window bias")
     parser.add_argument("--aug-chest-dropout", type=float, default=0.0, help="Probability to replace chest by pelvis")
+    parser.add_argument("--aug-rot-max-deg", type=float, default=0.0,
+                        help="Fixed per-window sensor rotation, random axis, angle uniform in [0, value] (deg)")
+    parser.add_argument("--aug-noise-frac", type=float, default=0.0,
+                        help="Accel/gyro white noise with std up to this fraction of each channel's training std")
 
 
 def make_augment(args, input_mean, input_std):
     from capstone_imu.training.augment import RealismAugment
 
     augment = RealismAugment(input_mean, input_std, yaw=args.aug_yaw, mount_deg=args.aug_mount_deg,
-                             noise=args.aug_noise, chest_dropout=args.aug_chest_dropout, seed=args.seed)
+                             noise=args.aug_noise, chest_dropout=args.aug_chest_dropout, seed=args.seed,
+                             rot_max_deg=args.aug_rot_max_deg, noise_frac=args.aug_noise_frac)
     return augment if augment.enabled else None
 
 

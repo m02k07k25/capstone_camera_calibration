@@ -5,6 +5,10 @@ Motivated by the 2026-11-05 real session:
              world heading, so the world yaw is randomised per window (labels rotate with it);
   * mount:   real sensors sit a few degrees (or tens, on soft tissue) off the virtual bone frame;
   * noise:   white noise + per-window bias on accel/gyro;
+  * rot_max / noise_frac: bounded variants matched to the 2026-11-05 sessions (real vs camera bone axis
+             3-6 deg on the forearm, 10-16 deg constant offset on the upper arm; static sensor noise
+             0.4-3 % of the virtual channel std): a fixed per-window rotation of at most rot_max_deg and
+             white noise whose std is at most noise_frac of each channel's training std;
   * chest:   the chest node was missing and was replaced by the pelvis at inference time.
 
 Works on normalised batches inside the trainer: features are de-normalised, augmented in
@@ -41,19 +45,22 @@ def axis_angle_to_matrix(v: torch.Tensor) -> torch.Tensor:
 
 class RealismAugment:
     def __init__(self, input_mean, input_std, yaw: bool = False, mount_deg: float = 0.0, noise: bool = False,
-                 chest_dropout: float = 0.0, seed: int = 0) -> None:
+                 chest_dropout: float = 0.0, seed: int = 0, rot_max_deg: float = 0.0, noise_frac: float = 0.0) -> None:
         self.mean = torch.as_tensor(input_mean, dtype=torch.float32).view(1, 1, 8, 12)
         self.std = torch.as_tensor(input_std, dtype=torch.float32).view(1, 1, 8, 12)
         self.yaw, self.mount_deg, self.noise, self.chest_dropout = yaw, mount_deg, noise, chest_dropout
+        self.rot_max_deg, self.noise_frac = rot_max_deg, noise_frac
         self.generator = None
         self.seed = seed
 
     @property
     def enabled(self) -> bool:
-        return self.yaw or self.mount_deg > 0 or self.noise or self.chest_dropout > 0
+        return (self.yaw or self.mount_deg > 0 or self.noise or self.chest_dropout > 0
+                or self.rot_max_deg > 0 or self.noise_frac > 0)
 
     def config(self) -> dict:
-        return {"yaw": self.yaw, "mount_deg": self.mount_deg, "noise": self.noise, "chest_dropout": self.chest_dropout}
+        return {"yaw": self.yaw, "mount_deg": self.mount_deg, "noise": self.noise, "chest_dropout": self.chest_dropout,
+                "rot_max_deg": self.rot_max_deg, "noise_frac": self.noise_frac}
 
     def _rand(self, *shape, device):
         if self.generator is None or self.generator.device != device:
@@ -76,8 +83,15 @@ class RealismAugment:
         x = features.view(B, T, 8, 12) * std + mean
         acc, gyro = x[..., 0:3].clone(), x[..., 3:6].clone()
         col0, col1 = x[..., 6:9].clone(), x[..., 9:12].clone()
+        rotations = []
         if self.mount_deg > 0:
-            D = axis_angle_to_matrix(self._randn(B, 8, 3, device=device) * math.radians(self.mount_deg))  # [B,8,3,3]
+            rotations.append(axis_angle_to_matrix(self._randn(B, 8, 3, device=device) * math.radians(self.mount_deg)))
+        if self.rot_max_deg > 0:  # random axis, angle uniform in [0, rot_max_deg], fixed per window and sensor
+            axis = self._randn(B, 8, 3, device=device)
+            axis = axis / torch.linalg.vector_norm(axis, dim=-1, keepdim=True).clamp_min(1e-9)
+            angle = self._rand(B, 8, 1, device=device) * math.radians(self.rot_max_deg)
+            rotations.append(axis_angle_to_matrix(axis * angle))
+        for D in rotations:  # [B,8,3,3]: the sensor frame is off the bone frame by D
             R = torch.stack((col0, col1, torch.cross(col0, col1, dim=-1)), dim=-1)                       # [B,T,8,3,3]
             R = R @ D[:, None]
             col0, col1 = R[..., 0], R[..., 1]
@@ -94,6 +108,10 @@ class RealismAugment:
         if self.noise:
             acc = acc + 0.05 * self._randn(B, T, 8, 3, device=device) + 0.05 * self._randn(B, 1, 8, 3, device=device)
             gyro = gyro + 0.01 * self._randn(B, T, 8, 3, device=device) + 0.005 * self._randn(B, 1, 8, 3, device=device)
+        if self.noise_frac > 0:  # white noise, std = U(0, noise_frac) x the channel's training std
+            level = self._rand(B, 1, 8, 1, device=device) * self.noise_frac
+            acc = acc + level * std[..., 0:3] * self._randn(B, T, 8, 3, device=device)
+            gyro = gyro + level * std[..., 3:6] * self._randn(B, T, 8, 3, device=device)
         x = torch.cat((acc, gyro, col0, col1), dim=-1)
         if self.chest_dropout > 0:
             drop = self._rand(B, device=device) < self.chest_dropout

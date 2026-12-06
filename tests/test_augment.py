@@ -74,6 +74,30 @@ class AugmentTests(unittest.TestCase):
         torch.testing.assert_close(torch.linalg.vector_norm(f[..., 3:6], dim=-1), torch.linalg.vector_norm(feats[..., 3:6], dim=-1), atol=1e-4, rtol=0)
         self.assertTrue(torch.equal(t6_aug, t6) and torch.equal(pos_aug, pos))
 
+    def test_bounded_rotation_is_one_offset_per_sensor_within_max(self):
+        feats, t6, pos, _ = batch(B=8)
+        aug = RealismAugment(self.mean, self.std, rot_max_deg=10.0, seed=6)
+        x, t6_aug, pos_aug = aug(self.norm(feats), t6, pos)
+        f = self.denorm(x)
+        R_old, R_new = rotation_6d_to_matrix(feats[..., 6:12]), rotation_6d_to_matrix(f[..., 6:12])
+        D = R_old.transpose(-1, -2) @ R_new
+        angle = torch.rad2deg(torch.arccos(((D.diagonal(dim1=-2, dim2=-1).sum(-1) - 1) / 2).clamp(-1, 1)))
+        self.assertLessEqual(float(angle.max()), 10.1)
+        self.assertGreater(float(angle.mean()), 2.0)
+        torch.testing.assert_close(D, D[:, :1].expand_as(D), atol=1e-4, rtol=0)  # same offset over the window
+        torch.testing.assert_close(f[..., :3], torch.einsum("btsji,j->btsi", R_new, torch.tensor((0.0, 0.0, 9.80665))),
+                                   atol=1e-3, rtol=0)
+        self.assertTrue(torch.equal(t6_aug, t6) and torch.equal(pos_aug, pos))
+
+    def test_noise_is_a_bounded_fraction_of_channel_scale(self):
+        feats, t6, pos, _ = batch(B=16, T=200)
+        aug = RealismAugment(self.mean, self.std, noise_frac=0.05, seed=7)
+        dx = (aug(self.norm(feats), t6, pos)[0] - self.norm(feats)).reshape(16, 200, 8, 12)  # in channel stds
+        sd = dx[..., :6].std(dim=1)
+        self.assertLessEqual(float(sd.max()), 0.05 * 1.25)
+        self.assertGreater(float(sd.mean()), 0.01)
+        self.assertLess(float(dx[..., 6:].abs().max()), 1e-5)  # orientation channels untouched
+
     def test_chest_dropout_copies_pelvis(self):
         feats, t6, pos, _ = batch(B=64)
         aug = RealismAugment(self.mean, self.std, chest_dropout=0.5, seed=5)

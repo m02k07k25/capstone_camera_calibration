@@ -181,12 +181,14 @@ python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output ou
 
 ~~~powershell
 python -m capstone_imu train-tcn --data-dir outputs/amass_dataset_v1 --output outputs/models/imu_smpl24_tcn_aug.pt `
-  --aug-yaw --aug-mount-deg 10 --aug-noise --aug-chest-dropout 0.3
+  --aug-rot-max-deg 10 --aug-noise-frac 0.05 --aug-chest-dropout 0.3
 ~~~
 
 - `--aug-yaw`: 창마다 월드 yaw를 무작위 회전(루트 회전·관절 위치 라벨도 함께 회전)
 - `--aug-mount-deg`: 센서 부착 각도 오차(표준편차, 도)
 - `--aug-noise`: 가속도·각속도 노이즈와 창별 바이어스
 - `--aug-chest-dropout`: 가슴 센서를 골반 센서로 대체할 확률(가슴 노드 없이 수집할 때 대비)
+- `--aug-rot-max-deg`: 창·센서마다 고정된 회전(축 무작위, 각도 0~값 균등). 실측에서 카메라 대비 전완 3~6°, 상완 10~16°
+- `--aug-noise-frac`: 가속도·각속도 백색 노이즈, 표준편차가 채널 학습 표준편차의 0~값 배. 실측 정지 노이즈는 0.4~3%
 
 실측 데이터 파인튜닝은 `capstone_imu/real/README_ko.md`를 참고하세요.
