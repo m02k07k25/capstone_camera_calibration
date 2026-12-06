@@ -14,6 +14,7 @@ let mode = 'imu', state = {clips:{}}, activeJoint = null;
 let busy = false, revision = -1, importRole = null, playbackFrame = null, beginTime;
 let sessionFolders = new Map();
 let feedbackArms = [];
+let playbackRate = Number($('playback-rate').value);
 
 async function api(path, value) {
     const options = value === undefined ? {} :
@@ -42,7 +43,7 @@ function buttons() {
         button.disabled = busy || (role === 'user' && !state.clips.expert);
     });
     $('expert-library').disabled = busy;
-    $('play').disabled = $('scrub').disabled = busy || !state.clips.expert;
+    $('play').disabled = $('scrub').disabled = $('playback-rate').disabled = busy || !state.clips.expert;
 }
 
 function draw(role) {
@@ -247,19 +248,21 @@ function showSessionFolders(entries) {
     updateSessionOptions();
 }
 
+function playbackDurationMs() {
+    return state.clips.expert.duration_s*1000/playbackRate;
+}
+
 function play(timestamp) {
-    const clip = state.clips.user || state.clips.expert;
-    const duration = clip.duration_s*1000;
+    const duration = playbackDurationMs();
     const progress = (Math.max(0,timestamp-beginTime)%duration)/duration;
     seek(Math.round(progress*120));
     playbackFrame = requestAnimationFrame(play);
 }
 
 function startPlayback() {
-    const clip = state.clips.user || state.clips.expert;
-    if (!clip || playbackFrame !== null) return;
+    if (!state.clips.expert || playbackFrame !== null) return;
     const frame = Number($('scrub').value);
-    beginTime = performance.now() - (frame===120 ? 0 : frame/120*clip.duration_s*1000);
+    beginTime = performance.now() - (frame===120 ? 0 : frame/120*playbackDurationMs());
     $('play').textContent = 'Ⅱ 일시 정지';
     $('play').setAttribute('aria-label','일시 정지');
     playbackFrame = requestAnimationFrame(play);
@@ -273,26 +276,25 @@ async function refresh(autoplay = true) {
     roles.forEach(role => {
         const clip = state.clips[role];
         const info = $(role+'-info');
-        info.textContent = clip ? [clip.saved_name, clip.duration_s.toFixed(1)+'초 재생'].filter(Boolean).join(' · ') :
+        info.textContent = clip ? [clip.saved_name, clip.duration_s.toFixed(1)+'초 구간'].filter(Boolean).join(' · ') :
             (role==='expert' ? '기준 동작' : '따라 한 동작');
         info.title = clip?.saved_name || '';
     });
-    const library = $('expert-library');
-    const recordings = state.experts || [];
-    const placeholder = node('option','저장한 기록 불러오기');
-    placeholder.value = '';
-    placeholder.disabled = true;
-    library.replaceChildren(placeholder, ...recordings.map(recording => {
-        const time = new Date(recording.saved_at*1000).toLocaleString();
-        const option = node('option',recording.name+' · '+time);
-        option.value = recording.id;
-        return option;
-    }));
-    library.value = '';
-    library.hidden = !recordings.length;
     activeJoint = null;
     stopPlayback(); seek(0); feedback(); buttons();
     if (autoplay && !busy) startPlayback();
+}
+
+function showExpertLibrary(recordings) {
+    const library = $('expert-library');
+    const placeholder = new Option('기록 선택', '');
+    placeholder.disabled = true;
+    library.replaceChildren(placeholder, ...recordings.map(recording => {
+        const time = new Date(recording.saved_at*1000).toLocaleString();
+        return new Option(recording.name+' · '+time, recording.id);
+    }));
+    library.value = '';
+    $('expert-library-field').hidden = !recordings.length;
 }
 
 async function launch(body) {
@@ -341,7 +343,6 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
     stopPlayback();
     mode = button.dataset.mode;
     state = {clips:{}};
-    $('expert-library').hidden = true;
     buttons();
     $('mode-note').textContent = modes[mode][0];
     $('mode-measure').textContent = modes[mode][1];
@@ -372,6 +373,7 @@ document.querySelectorAll('[data-import]').forEach(button => button.addEventList
         $('import-expert-name').disabled = !savingExpert;
         $('import-expert-name').value = '';
         $('import-submit').textContent = savingExpert ? '전문가 기록으로 저장' : '가져오기';
+        showExpertLibrary(savingExpert ? state.experts || [] : []);
         $('import').showModal();
     } catch (err) { setStatus(err.message,true); }
 }));
@@ -380,7 +382,9 @@ $('session-folder').addEventListener('change', updateSessionOptions);
 $('expert-library').addEventListener('change', async (event) => {
     const library = event.target;
     const recording_id = library.value;
+    if (!recording_id) return;
     library.value = '';
+    $('import').close();
     busy = true; buttons(); stopPlayback();
     try {
         await api('/api/select-expert', { mode, recording_id });
@@ -410,6 +414,14 @@ $('scrub').addEventListener('input', event => { stopPlayback(); seek(Number(even
 $('play').addEventListener('click', () => {
     if (playbackFrame === null) startPlayback();
     else stopPlayback();
+});
+$('playback-rate').addEventListener('change', event => {
+    const rate = Number(event.target.value);
+    if (playbackFrame !== null) {
+        const now = performance.now();
+        beginTime = now - Math.max(0,now-beginTime)*playbackRate/rate;
+    }
+    playbackRate = rate;
 });
 const observer = new ResizeObserver(() => roles.forEach(draw));
 roles.forEach(role => observer.observe($(role+'-canvas')));

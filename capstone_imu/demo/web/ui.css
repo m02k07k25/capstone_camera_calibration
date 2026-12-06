@@ -40,16 +40,17 @@ h1 { font-size:clamp(27px,4vw,40px); line-height:1.2; letter-spacing:-.06em; }
 .viewport img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#182338; }
 .viewport p { position:absolute; left:3%; right:3%; bottom:12px; text-align:center; font-size:13px; font-weight:600; color:var(--quiet); }
 .take-actions { display:flex; gap:8px; padding:12px 14px 14px; }
-.take .expert-library { width:calc(100% - 28px); margin:0 14px 14px; }
 .primary,.subtle,.control button { border-radius:9px; padding:9px 13px; min-height:38px; font-weight:650; font-size:13px; }
 .primary { background:#0b6a61; color:white; border:1px solid transparent; }
 .primary:hover:enabled { background:#085950; }
 .user .primary { background:#385baf; }
 .user .primary:hover:enabled { background:#2d4a90; }
 .subtle,.control button { border:1px solid var(--line); background:white; color:var(--ink); }
-.control { min-height:54px; display:grid; grid-template-columns:auto 1fr 44px; gap:14px; align-items:center; padding:8px 3px; }
+.control { min-height:54px; display:grid; grid-template-columns:auto minmax(0,1fr) 44px auto; gap:10px; align-items:center; padding:8px 3px; }
 .control input { width:100%; accent-color:var(--teal); }
 .control span { font-size:13px; }
+.control .playback-rate { display:flex; margin:0; align-items:center; gap:5px; white-space:nowrap; }
+.playback-rate select { width:auto; padding:7px 6px; }
 #progress { color:var(--quiet); text-align:right; font-variant-numeric:tabular-nums; }
 .status { background:var(--teal-soft); border:1px solid #badbd4; padding:10px 13px; border-radius:10px; margin-bottom:12px; font-size:13px; align-items:center; justify-content:space-between; gap:10px; }
 .status:not([hidden]) { display:flex; }
@@ -79,6 +80,7 @@ label { display:grid; gap:6px; font-size:13px; font-weight:650; margin:8px 0 12p
 input:not([type=range]),select { min-width:0; width:100%; border:1px solid var(--line); border-radius:8px; padding:9px 10px; background:white; color:var(--ink); font-size:14px; }
 .form-pair { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
 .form-note { color:var(--quiet); font-size:12px; margin:0 0 12px; }
+#expert-library-field { margin:16px 0 0; padding-top:13px; border-top:1px solid var(--line); }
 .settings-main { max-width:760px; }
 fieldset { min-width:0; border:1px solid var(--line); border-radius:12px; padding:12px 15px 7px; background:white; margin:19px 0 8px; }
 legend { padding:0 7px; font-weight:750; }
