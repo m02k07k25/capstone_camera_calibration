@@ -90,7 +90,10 @@ def predict_sequence(
         normalized = (window - x_mean) / x_std
         predicted_6d = model(normalized)[0]
         predicted_matrices = rotation_6d_to_matrix(predicted_6d).cpu().numpy()
-        quaternions = Rotation.from_matrix(predicted_matrices).as_quat()
+        # Flatten for SciPy < 1.16, whose Rotation accepts only [N, 3, 3].
+        quaternions = Rotation.from_matrix(predicted_matrices.reshape(-1, 3, 3)).as_quat().reshape(
+            predicted_matrices.shape[:-2] + (4,)
+        )
         for frame_offset, frame_index in enumerate(range(start, stop)):
             weight = weights[frame_offset]
             current = quaternions[frame_offset]
@@ -103,7 +106,9 @@ def predict_sequence(
 
     norms = np.linalg.norm(quaternion_sum, axis=-1, keepdims=True)
     blended_quaternions = quaternion_sum / np.maximum(norms, 1e-12)
-    blended = Rotation.from_quat(blended_quaternions).as_matrix().astype(np.float32)
+    blended = Rotation.from_quat(blended_quaternions.reshape(-1, 4)).as_matrix().reshape(
+        blended_quaternions.shape[:-1] + (3, 3)
+    ).astype(np.float32)
     return blended[:frame_count]
 
 
