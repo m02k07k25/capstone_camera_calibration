@@ -1,0 +1,180 @@
+{
+  "selection": "시드 1~6 중 8개 전체 사용의 검증 팔 방향 오차 최소",
+  "result": {
+    "base": "outputs/train_60hz_20261129/virtual.pt",
+    "base_sha256": "5ff705275005fd352d2b485ccbef1e293301f8b9fa786f9b8578e113ba8defcf",
+    "epochs": 80,
+    "seed": 1,
+    "results": {
+      "all": {
+        "best_epoch": 78,
+        "validation_deg": 6.071157483817588,
+        "test": {
+          "arm_dir_deg": 4.837658379253091,
+          "arm_elev_deg": 2.7346340442605714,
+          "elbow_angle_deg": 3.43892445781072,
+          "per_bone_direction_deg": {
+            "left_upper_arm": 5.060345529931916,
+            "left_forearm": 5.363284041064624,
+            "right_upper_arm": 3.743447991661769,
+            "right_forearm": 5.183555954354058,
+            "shoulder_line": 2.9120949989217944,
+            "hip_line": 2.9279591727855863,
+            "torso": 2.094072649468986
+          },
+          "valid_arm_frame_counts": [
+            15055,
+            12596,
+            17015,
+            16743
+          ]
+        }
+      },
+      "no_chest": {
+        "best_epoch": 78,
+        "validation_deg": 6.200444714420722,
+        "test": {
+          "arm_dir_deg": 4.75671445007959,
+          "arm_elev_deg": 2.6301127591229343,
+          "elbow_angle_deg": 3.358002097533832,
+          "per_bone_direction_deg": {
+            "left_upper_arm": 4.978658330911657,
+            "left_forearm": 5.270291194873373,
+            "right_upper_arm": 3.838990412870996,
+            "right_forearm": 4.938917861662336,
+            "shoulder_line": 2.6863681646240654,
+            "hip_line": 2.9722551491124114,
+            "torso": 2.3150617623579848
+          },
+          "valid_arm_frame_counts": [
+            15055,
+            12596,
+            17015,
+            16743
+          ]
+        }
+      },
+      "no_pelvis": {
+        "best_epoch": 78,
+        "validation_deg": 5.592991977515803,
+        "test": {
+          "arm_dir_deg": 4.35074530035696,
+          "arm_elev_deg": 2.7057598674323216,
+          "elbow_angle_deg": 3.454154059504562,
+          "per_bone_direction_deg": {
+            "left_upper_arm": 4.507438740244105,
+            "left_forearm": 4.566282357742537,
+            "right_upper_arm": 3.763825691485454,
+            "right_forearm": 4.565434411955743,
+            "shoulder_line": 3.0720543640382405,
+            "hip_line": 2.3371391840151166,
+            "torso": 1.86795797893806
+          },
+          "valid_arm_frame_counts": [
+            15055,
+            12596,
+            17015,
+            16743
+          ]
+        }
+      },
+      "no_trunk": {
+        "best_epoch": 78,
+        "validation_deg": 5.618653160915876,
+        "test": {
+          "arm_dir_deg": 4.413325981408803,
+          "arm_elev_deg": 2.5733735091923435,
+          "elbow_angle_deg": 3.389886843478495,
+          "per_bone_direction_deg": {
+            "left_upper_arm": 4.545696508635005,
+            "left_forearm": 4.716144308585067,
+            "right_upper_arm": 3.621728415185131,
+            "right_forearm": 4.769734693230006,
+            "shoulder_line": 3.025288026973117,
+            "hip_line": 2.294393483661241,
+            "torso": 2.281626677060546
+          },
+          "valid_arm_frame_counts": [
+            15055,
+            12596,
+            17015,
+            16743
+          ]
+        }
+      },
+      "no_wrists": {
+        "best_epoch": 8,
+        "validation_deg": 7.210712832044036,
+        "test": {
+          "arm_dir_deg": 5.5416183332473326,
+          "arm_elev_deg": 3.470348309962684,
+          "elbow_angle_deg": 5.789497828918276,
+          "per_bone_direction_deg": {
+            "left_upper_arm": 5.728364745931584,
+            "left_forearm": 7.1326558902627815,
+            "right_upper_arm": 4.096689846275345,
+            "right_forearm": 5.20876285051962,
+            "shoulder_line": 4.451104824072743,
+            "hip_line": 3.40203672491381,
+            "torso": 1.8121178788326513
+          },
+          "valid_arm_frame_counts": [
+            15055,
+            12596,
+            17015,
+            16743
+          ]
+        }
+      },
+      "no_elbows": {
+        "best_epoch": 78,
+        "validation_deg": 6.769848645194804,
+        "test": {
+          "arm_dir_deg": 5.223484006195967,
+          "arm_elev_deg": 3.2854651724549715,
+          "elbow_angle_deg": 4.429958715729821,
+          "per_bone_direction_deg": {
+            "left_upper_arm": 4.947677785619396,
+            "left_forearm": 7.019091502262623,
+            "right_upper_arm": 3.712582073721716,
+            "right_forearm": 5.214584663180135,
+            "shoulder_line": 3.15538193196521,
+            "hip_line": 2.961331737821554,
+            "torso": 2.0296412319834523
+          },
+          "valid_arm_frame_counts": [
+            15055,
+            12596,
+            17015,
+            16743
+          ]
+        }
+      },
+      "no_upper_arms": {
+        "best_epoch": 73,
+        "validation_deg": 7.387971829606496,
+        "test": {
+          "arm_dir_deg": 5.849600048358514,
+          "arm_elev_deg": 3.682939049052284,
+          "elbow_angle_deg": 4.515083522435338,
+          "per_bone_direction_deg": {
+            "left_upper_arm": 5.999161667635337,
+            "left_forearm": 6.309063579211655,
+            "right_upper_arm": 5.585505551168087,
+            "right_forearm": 5.504669395418981,
+            "shoulder_line": 3.3535790819077054,
+            "hip_line": 2.7119324503373003,
+            "torso": 1.7431235418063298
+          },
+          "valid_arm_frame_counts": [
+            15055,
+            12596,
+            17015,
+            16743
+          ]
+        }
+      }
+    }
+  },
+  "seed_search_note": "시드 1~3 평가 후 시드 4~6을 추가로 평가"
+}
