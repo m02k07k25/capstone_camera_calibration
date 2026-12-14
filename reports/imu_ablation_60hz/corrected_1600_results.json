@@ -1,0 +1,311 @@
+{
+  "epochs": 1600,
+  "learning_rate": 0.001,
+  "mapping": {
+    "chest": 7,
+    "pelvis": 8
+  },
+  "results": {
+    "all": {
+      "best_epoch": 1581,
+      "test": {
+        "arm_dir_deg": 3.986223774284684,
+        "arm_elev_deg": 2.4708685124795933,
+        "elbow_angle_deg": 3.110134027311848,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 4.270318921766025,
+          "left_forearm": 3.9356703020800254,
+          "right_upper_arm": 3.9515845393770204,
+          "right_forearm": 3.787321333915666,
+          "shoulder_line": 3.611909794601783,
+          "hip_line": 3.2424657779039316,
+          "torso": 2.107321882607967
+        },
+        "valid_arm_frame_counts": [
+          15055,
+          12596,
+          17015,
+          16743
+        ]
+      },
+      "baseline_validation": {
+        "arm_dir_deg": 13.595578572694833,
+        "arm_elev_deg": 8.696463684314853,
+        "elbow_angle_deg": 12.552856844537075,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 13.25829026924567,
+          "left_forearm": 10.9736698265848,
+          "right_upper_arm": 16.129383576301937,
+          "right_forearm": 14.020970618646924,
+          "shoulder_line": 6.92265894720054,
+          "hip_line": 6.575949991234221,
+          "torso": 3.6015116093050703
+        },
+        "valid_arm_frame_counts": [
+          18069,
+          15065,
+          19567,
+          19282
+        ]
+      }
+    },
+    "no_chest": {
+      "best_epoch": 1597,
+      "test": {
+        "arm_dir_deg": 4.021378552121169,
+        "arm_elev_deg": 2.3069165402286522,
+        "elbow_angle_deg": 3.177313757082118,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 4.359600994271006,
+          "left_forearm": 4.0692022765163545,
+          "right_upper_arm": 3.715085379628269,
+          "right_forearm": 3.9416255580690436,
+          "shoulder_line": 4.065139470421219,
+          "hip_line": 3.324884208421733,
+          "torso": 1.8603627263645826
+        },
+        "valid_arm_frame_counts": [
+          15055,
+          12596,
+          17015,
+          16743
+        ]
+      },
+      "baseline_validation": {
+        "arm_dir_deg": 13.952776366639338,
+        "arm_elev_deg": 9.032600420144135,
+        "elbow_angle_deg": 11.973019440390088,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 13.515608137556034,
+          "left_forearm": 11.402414537006306,
+          "right_upper_arm": 15.747640718428988,
+          "right_forearm": 15.14544207356602,
+          "shoulder_line": 6.390591969065846,
+          "hip_line": 6.249112008385928,
+          "torso": 5.108276958417632
+        },
+        "valid_arm_frame_counts": [
+          18069,
+          15065,
+          19567,
+          19282
+        ]
+      }
+    },
+    "no_pelvis": {
+      "best_epoch": 1535,
+      "test": {
+        "arm_dir_deg": 3.817482023299491,
+        "arm_elev_deg": 2.135192745727946,
+        "elbow_angle_deg": 3.0622702020350996,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 4.166709889260212,
+          "left_forearm": 3.8720887645383457,
+          "right_upper_arm": 3.5985056843226566,
+          "right_forearm": 3.6326237550767484,
+          "shoulder_line": 4.427347905585107,
+          "hip_line": 3.245521201953358,
+          "torso": 2.1031472174687744
+        },
+        "valid_arm_frame_counts": [
+          15055,
+          12596,
+          17015,
+          16743
+        ]
+      },
+      "baseline_validation": {
+        "arm_dir_deg": 13.499046223275347,
+        "arm_elev_deg": 8.819774435038282,
+        "elbow_angle_deg": 12.501138102561665,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 13.101497644446289,
+          "left_forearm": 11.052240292067706,
+          "right_upper_arm": 16.145368317831043,
+          "right_forearm": 13.697078638756354,
+          "shoulder_line": 6.829956360077054,
+          "hip_line": 5.681808749890428,
+          "torso": 3.3104771248122433
+        },
+        "valid_arm_frame_counts": [
+          18069,
+          15065,
+          19567,
+          19282
+        ]
+      }
+    },
+    "no_trunk": {
+      "best_epoch": 1485,
+      "test": {
+        "arm_dir_deg": 4.129223464117437,
+        "arm_elev_deg": 2.378023150137612,
+        "elbow_angle_deg": 2.9702173992005885,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 4.321365799360677,
+          "left_forearm": 4.241961346235908,
+          "right_upper_arm": 3.933539684653247,
+          "right_forearm": 4.020027026219913,
+          "shoulder_line": 5.068888706692064,
+          "hip_line": 3.639002079120533,
+          "torso": 1.6718707274098512
+        },
+        "valid_arm_frame_counts": [
+          15055,
+          12596,
+          17015,
+          16743
+        ]
+      },
+      "baseline_validation": {
+        "arm_dir_deg": 13.883137971024901,
+        "arm_elev_deg": 9.150562949140228,
+        "elbow_angle_deg": 11.875471744873384,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 13.398077335491726,
+          "left_forearm": 11.46397226601394,
+          "right_upper_arm": 15.733209932539479,
+          "right_forearm": 14.937292350054454,
+          "shoulder_line": 6.249492027231562,
+          "hip_line": 5.432590365131195,
+          "torso": 5.422505445903072
+        },
+        "valid_arm_frame_counts": [
+          18069,
+          15065,
+          19567,
+          19282
+        ]
+      }
+    },
+    "no_wrists": {
+      "best_epoch": 1462,
+      "test": {
+        "arm_dir_deg": 4.20548904143012,
+        "arm_elev_deg": 2.481981671456612,
+        "elbow_angle_deg": 3.5433618724304905,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 4.632250303574394,
+          "left_forearm": 4.560380419007026,
+          "right_upper_arm": 3.57937803041434,
+          "right_forearm": 4.049947412724721,
+          "shoulder_line": 3.736226818573893,
+          "hip_line": 3.3404798137804153,
+          "torso": 1.945076749501623
+        },
+        "valid_arm_frame_counts": [
+          15055,
+          12596,
+          17015,
+          16743
+        ]
+      },
+      "baseline_validation": {
+        "arm_dir_deg": 14.270722432644156,
+        "arm_elev_deg": 8.701558395506085,
+        "elbow_angle_deg": 9.483141438508431,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 12.841869188942388,
+          "left_forearm": 12.485479847743113,
+          "right_upper_arm": 16.266777290846832,
+          "right_forearm": 15.48876340304429,
+          "shoulder_line": 6.313878113116681,
+          "hip_line": 5.599815850170932,
+          "torso": 4.305390749532524
+        },
+        "valid_arm_frame_counts": [
+          18069,
+          15065,
+          19567,
+          19282
+        ]
+      }
+    },
+    "no_elbows": {
+      "best_epoch": 1313,
+      "test": {
+        "arm_dir_deg": 4.365984621272982,
+        "arm_elev_deg": 2.6696194014491015,
+        "elbow_angle_deg": 3.789888928868674,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 4.229834227623713,
+          "left_forearm": 5.146176892713957,
+          "right_upper_arm": 3.6348018981413457,
+          "right_forearm": 4.453125466612913,
+          "shoulder_line": 3.3408847802257045,
+          "hip_line": 2.904657185966817,
+          "torso": 1.8107533375820337
+        },
+        "valid_arm_frame_counts": [
+          15055,
+          12596,
+          17015,
+          16743
+        ]
+      },
+      "baseline_validation": {
+        "arm_dir_deg": 17.164624999000807,
+        "arm_elev_deg": 12.597260911697713,
+        "elbow_angle_deg": 10.63062531017016,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 12.604138562593391,
+          "left_forearm": 18.702277111682708,
+          "right_upper_arm": 14.087968582306946,
+          "right_forearm": 23.264115739420184,
+          "shoulder_line": 7.495079758956269,
+          "hip_line": 6.97753061630727,
+          "torso": 3.9446154172222734
+        },
+        "valid_arm_frame_counts": [
+          18069,
+          15065,
+          19567,
+          19282
+        ]
+      }
+    },
+    "no_upper_arms": {
+      "best_epoch": 1515,
+      "test": {
+        "arm_dir_deg": 4.857642233004734,
+        "arm_elev_deg": 2.7513898623922644,
+        "elbow_angle_deg": 3.843496881571754,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 4.926049342514945,
+          "left_forearm": 5.062500077529573,
+          "right_upper_arm": 4.787115573574787,
+          "right_forearm": 4.65490393839963,
+          "shoulder_line": 3.9562861648217367,
+          "hip_line": 2.897215938991746,
+          "torso": 2.0196031259923437
+        },
+        "valid_arm_frame_counts": [
+          15055,
+          12596,
+          17015,
+          16743
+        ]
+      },
+      "baseline_validation": {
+        "arm_dir_deg": 18.765885716629768,
+        "arm_elev_deg": 11.738785048186223,
+        "elbow_angle_deg": 17.45429365752623,
+        "per_bone_direction_deg": {
+          "left_upper_arm": 25.848204279428856,
+          "left_forearm": 13.07909345959177,
+          "right_upper_arm": 20.43301660640364,
+          "right_forearm": 15.703228521094804,
+          "shoulder_line": 6.870717705518863,
+          "hip_line": 8.540448360434198,
+          "torso": 3.3485557580007357
+        },
+        "valid_arm_frame_counts": [
+          18069,
+          15065,
+          19567,
+          19282
+        ]
+      }
+    }
+  }
+}
